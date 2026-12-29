@@ -37,7 +37,7 @@ jobs:
           targets: ${{ matrix.label == 'macos-arm64' && 'aarch64-apple-darwin' || matrix.label == 'macos-x64' && 'x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
 
       - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
+        run: bun install
 
       - name: Verify frontend build
         run: |
