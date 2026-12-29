@@ -1,0 +1,70 @@
+name: Release Installers (macOS & Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target aarch64-apple-darwin
+            label: macos-arm64
+          - os: macos-latest
+            args: --target x86_64-apple-darwin
+            label: macos-x64
+          - os: windows-latest
+            args: --target x86_64-pc-windows-msvc
+            label: windows-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.label == 'macos-arm64' && 'aarch64-apple-darwin' || matrix.label == 'macos-x64' && 'x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify frontend build
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Build workbench-daemon binary
+        run: cargo build --release -p gantry-daemon
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Generate full Tauri icon set (including macOS .icns)
+        run: cargo tauri icon apps/desktop/src-tauri/icons/icon.png --output apps/desktop/src-tauri/icons
+        working-directory: .
+
+      - name: Build macOS and Windows installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tagName: v__VERSION__
+          releaseName: "Gantry v__VERSION__"
+          releaseBody: "Installable macOS (.dmg/.app) and Windows (.msi/.exe) builds of Gantry."
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}

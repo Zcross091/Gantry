@@ -4,12 +4,15 @@
   "version": "0.1.0",
   "identifier": "app.gantry.desktop",
   "build": {
+    "beforeDevCommand": "npm --prefix ../../.. run dev",
+    "beforeBuildCommand": "npm --prefix ../../.. run build",
     "frontendDist": "../../../dist",
     "devUrl": "http://localhost:3000"
   },
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Gantry",
         "width": 1440,
         "height": 900,
@@ -19,6 +22,32 @@
     ],
     "security": {
       "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "app", "msi", "nsis"],
+    "category": "DeveloperTool",
+    "shortDescription": "Parallel AI coding agents in isolated git worktrees",
+    "longDescription": "Gantry runs parallel AI coding agents across multiple projects and engines (Godot, Unreal, Android Studio), isolating every task in its own git worktree with OS keyring key_ref routing and rate-limit failover.",
+    "copyright": "Copyright (c) 2026 Gantry Contributors",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }
