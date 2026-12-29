@@ -7,7 +7,6 @@ import spikePtyMd from '../../docs/spikes/pty-portable-pty.md?raw';
 import spikeAcpMd from '../../docs/spikes/acp-rust.md?raw';
 import spikeWorktreeMd from '../../docs/spikes/git-worktree-lifecycle.md?raw';
 import spikeGodotMd from '../../docs/spikes/engine-worktree-godot.md?raw';
-import phase0SummaryMd from '../../docs/phase0-summary.md?raw';
 
 export {
   initSql,
@@ -19,7 +18,6 @@ export {
   spikeAcpMd,
   spikeWorktreeMd,
   spikeGodotMd,
-  phase0SummaryMd,
 };
 
 export interface DataEntity {

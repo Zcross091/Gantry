@@ -51,7 +51,7 @@ See [`docs/architecture.md`](docs/architecture.md) for the complete process mode
 | `crates/github/` | Local git remote inspection and safe branch naming helpers |
 | `crates/daemon/` | `workbench-daemon` binary entry point, startup crash reconciliation, RPC dispatcher |
 | `tests/fixtures/` | Recorded NDJSON agent fixtures for deterministic offline tests |
-| `docs/` | Architecture specification, Phase 0 summary, and spike decision records |
+| `docs/` | Architecture specification and technical spike decision records |
 | `assets/` | Banner, architecture illustration, and animated orchestration GIF |
 | `.github/workflows/` | Cross-platform CI matrix (Linux, macOS, Windows) |
 
@@ -84,14 +84,13 @@ See [`apps/desktop/README.md`](apps/desktop/README.md) for Tauri 2 packaging not
 ## Current Verification Status
 
 - **Verified:** Frontend production build and `tsc --noEmit`; SQLite schema (`0001_init.sql`) validated with Python `sqlite3 3.40.1` (10 tables, 15 indexes, foreign keys, `CHECK` constraints); deterministic NDJSON fixture trace; live git worktree lifecycle spike on Linux (`git 2.34.1`, see [`docs/spikes/git-worktree-lifecycle.md`](docs/spikes/git-worktree-lifecycle.md)).
-- **Not yet verified on target hardware:** Rust workspace `cargo test` compilation, Tauri 2 native builds, Windows named-pipe ACLs / ConPTY resize behavior, macOS Unix socket permissions and detached launch, live ACP agent binaries/flags, and Godot `.godot` cache sharing benchmarks. All open items are tracked in [`docs/architecture.md`](docs/architecture.md#5-needs-verification) and [`docs/phase0-summary.md`](docs/phase0-summary.md).
+- **Not yet verified on target hardware:** Rust workspace `cargo test` compilation, Tauri 2 native builds, Windows named-pipe ACLs / ConPTY resize behavior, macOS Unix socket permissions and detached launch, live ACP agent binaries/flags, and Godot `.godot` cache sharing benchmarks. All open items are tracked in [`docs/architecture.md`](docs/architecture.md#5-needs-verification).
 
 ---
 
 ## Documentation
 
 - [Architecture Specification](docs/architecture.md)
-- [Phase 0 Summary](docs/phase0-summary.md)
 - [Security Policy](SECURITY.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [License (MIT)](LICENSE)
