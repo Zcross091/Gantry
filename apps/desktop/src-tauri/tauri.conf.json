@@ -5,7 +5,7 @@
   "identifier": "app.gantry.desktop",
   "build": {
     "beforeDevCommand": "npm --prefix ../../.. run dev",
-    "beforeBuildCommand": "npm --prefix ../../.. run build",
+    "beforeBuildCommand": "bun --cwd ../../.. run build",
     "frontendDist": "../../../dist",
     "devUrl": "http://localhost:3000"
   },
