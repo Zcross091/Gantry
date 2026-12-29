@@ -22,8 +22,8 @@ pub enum CacheMode {
 pub struct EngineProfile {
     pub kind: EngineKind,
     pub default_cache_mode: CacheMode,
-    pub cache_dirs: Vec<&'static str>,
-    pub marker_files: Vec<&'static str>,
+    pub cache_dirs: Vec<String>,
+    pub marker_files: Vec<String>,
 }
 
 /// Detects project engine type using well-known root marker files only.
@@ -34,8 +34,8 @@ pub fn detect_engine(repo_root: &Path) -> EngineProfile {
         return EngineProfile {
             kind: EngineKind::Godot,
             default_cache_mode: CacheMode::Isolated,
-            cache_dirs: vec![".godot"],
-            marker_files: vec!["project.godot"],
+            cache_dirs: vec![".godot".to_string()],
+            marker_files: vec!["project.godot".to_string()],
         };
     }
 
@@ -51,8 +51,12 @@ pub fn detect_engine(repo_root: &Path) -> EngineProfile {
                 return EngineProfile {
                     kind: EngineKind::Unreal,
                     default_cache_mode: CacheMode::Isolated,
-                    cache_dirs: vec!["Intermediate", "Saved", "DerivedDataCache"],
-                    marker_files: vec!["*.uproject"],
+                    cache_dirs: vec![
+                        "Intermediate".to_string(),
+                        "Saved".to_string(),
+                        "DerivedDataCache".to_string(),
+                    ],
+                    marker_files: vec!["*.uproject".to_string()],
                 };
             }
         }
@@ -65,8 +69,16 @@ pub fn detect_engine(repo_root: &Path) -> EngineProfile {
         return EngineProfile {
             kind: EngineKind::AndroidStudio,
             default_cache_mode: CacheMode::Isolated,
-            cache_dirs: vec![".gradle", "build", "app/build"],
-            marker_files: vec!["settings.gradle.kts", "settings.gradle", "build.gradle.kts"],
+            cache_dirs: vec![
+                ".gradle".to_string(),
+                "build".to_string(),
+                "app/build".to_string(),
+            ],
+            marker_files: vec![
+                "settings.gradle.kts".to_string(),
+                "settings.gradle".to_string(),
+                "build.gradle.kts".to_string(),
+            ],
         };
     }
 
