@@ -2,7 +2,6 @@
   <img src="assets/banner.jpg" alt="Gantry — Parallel AI coding agents in isolated git worktrees" width="100%" />
 </p>
 
-# Gantry
 
 A macOS and Windows desktop app that runs multiple AI coding agents in parallel across many projects and engines (**Godot**, **Unreal**, and **Android Studio**). Every task runs inside its own isolated git worktree under a dedicated background daemon (`workbench-daemon`), routes model calls across your own paid and free API keys with rate-limit failover, and alerts you whenever an agent needs input or approval.
 
