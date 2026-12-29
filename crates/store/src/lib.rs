@@ -1,0 +1,113 @@
+pub mod models;
+pub mod repo;
+
+pub use models::{
+    AdapterTier, BudgetWindow, CacheMode, EngineKind, Event, Notification, NotificationSeverity,
+    Project, ProviderProfile, ProviderTier, RoutingRule, Run, Task, UsageRecord, Workspace,
+    WorkspaceStatus,
+};
+
+pub use rusqlite;
+use rusqlite::{Connection, Result};
+
+const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
+
+/// Opens a SQLite connection configured with WAL mode, foreign keys, and busy timeout,
+/// then applies embedded migrations idempotently.
+pub fn open_and_migrate(path: &str) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    configure_connection(&conn)?;
+    run_migrations(&conn)?;
+    Ok(conn)
+}
+
+/// Opens an in-memory SQLite connection for tests and applies embedded migrations.
+pub fn open_in_memory() -> Result<Connection> {
+    let conn = Connection::open_in_memory()?;
+    configure_connection(&conn)?;
+    run_migrations(&conn)?;
+    Ok(conn)
+}
+
+fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(())
+}
+
+/// Runs embedded SQL migrations inside transactions.
+pub fn run_migrations(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version    TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );",
+    )?;
+
+    let already_applied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        ["0001_init"],
+        |row| row.get(0),
+    )?;
+
+    if !already_applied {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(MIGRATION_0001)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            ["0001_init"],
+        )?;
+        tx.commit()?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_are_idempotent() {
+        let conn = open_in_memory().expect("open in-memory db");
+        run_migrations(&conn).expect("second migration run should succeed");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
+            .expect("count migrations");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn enforces_run_state_check_constraint() {
+        let conn = open_in_memory().expect("open in-memory db");
+        let ts = "2026-12-28T23:00:00Z";
+        conn.execute(
+            "INSERT INTO projects (id, display_name, root_path, default_branch, engine_kind, created_at, updated_at)
+             VALUES ('p1', 'Demo', '/tmp/demo', 'main', 'godot', ?1, ?1)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (id, project_id, branch_name, worktree_path, engine_profile, created_at, updated_at)
+             VALUES ('w1', 'p1', 'wb/t1', '/tmp/wt/t1', 'godot', ?1, ?1)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, project_id, workspace_id, title, prompt, base_branch, engine_profile, created_at, updated_at)
+             VALUES ('t1', 'p1', 'w1', 'Fix bug', 'Do work', 'main', 'godot', ?1, ?1)",
+            [ts],
+        )
+        .unwrap();
+
+        let err = conn
+            .execute(
+                "INSERT INTO runs (id, task_id, workspace_id, adapter_id, adapter_tier, state, created_at, updated_at)
+                 VALUES ('r1', 't1', 'w1', 'fake', 'fake', 'unknown_state', ?1, ?1)",
+                [ts],
+            )
+            .expect_err("invalid state should be rejected by CHECK constraint");
+        assert!(err.to_string().contains("CHECK constraint"));
+    }
+}

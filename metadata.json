@@ -1,0 +1,6 @@
+{
+  "name": "Workbench Architecture Reviewer",
+  "description": "Phase 0, Step 1 architecture specification and interactive reviewer for Workbench: process model, NDJSON JSON-RPC 2.0 protocol, run state machine, and failure recovery playbook.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

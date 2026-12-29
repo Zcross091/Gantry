@@ -1,0 +1,13 @@
+[package]
+name = "workbench-router"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+keyring = { version = "3", optional = true }
+
+[features]
+default = []
+os-keyring = ["dep:keyring"]
