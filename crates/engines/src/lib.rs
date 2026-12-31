@@ -29,16 +29,9 @@ pub struct EngineProfile {
 /// Detects project engine type using well-known root marker files only.
 /// Always defaults cache_mode to `Isolated` until Spike 4d measurements confirm
 /// copy-on-write cloning is safe on target filesystems.
+/// Checks Unreal (*.uproject) before Godot (project.godot) to handle mixed repos.
 pub fn detect_engine(repo_root: &Path) -> EngineProfile {
-    if repo_root.join("project.godot").exists() {
-        return EngineProfile {
-            kind: EngineKind::Godot,
-            default_cache_mode: CacheMode::Isolated,
-            cache_dirs: vec![".godot".to_string()],
-            marker_files: vec!["project.godot".to_string()],
-        };
-    }
-
+    // Check Unreal first (*.uproject)
     if let Ok(entries) = std::fs::read_dir(repo_root) {
         for entry in entries.flatten() {
             if entry
@@ -60,6 +53,16 @@ pub fn detect_engine(repo_root: &Path) -> EngineProfile {
                 };
             }
         }
+    }
+
+    // Check Godot (project.godot)
+    if repo_root.join("project.godot").exists() {
+        return EngineProfile {
+            kind: EngineKind::Godot,
+            default_cache_mode: CacheMode::Isolated,
+            cache_dirs: vec![".godot".to_string()],
+            marker_files: vec!["project.godot".to_string()],
+        };
     }
 
     if repo_root.join("settings.gradle.kts").exists()
@@ -126,5 +129,15 @@ mod tests {
         let generic = temp_dir("generic");
         assert_eq!(detect_engine(&generic).kind, EngineKind::Generic);
         let _ = fs::remove_dir_all(generic);
+    }
+
+    #[test]
+    fn detects_unreal_before_godot_in_mixed_repo() {
+        let dir = temp_dir("mixed");
+        fs::write(dir.join("project.godot"), "config_version=5\n").unwrap();
+        fs::write(dir.join("MyProject.uproject"), "{}").unwrap();
+        let profile = detect_engine(&dir);
+        assert_eq!(profile.kind, EngineKind::Unreal);
+        let _ = fs::remove_dir_all(dir);
     }
 }

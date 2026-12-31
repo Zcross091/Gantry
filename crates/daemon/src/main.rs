@@ -1,7 +1,7 @@
 mod dispatcher;
 
 use std::io::{self, BufRead, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}, Mutex};
 use std::thread;
 use workbench_core::{RpcRequest, RpcResponse, ERR_PARSE};
 use workbench_store::{open_and_migrate, open_in_memory, repo};
@@ -25,18 +25,32 @@ fn main() -> io::Result<()> {
         Some(path) => open_and_migrate(path).expect("open and migrate sqlite db"),
         None => open_in_memory().expect("open in-memory sqlite db"),
     };
-    // Arc<Mutex<Connection>> so worker threads can run one request at a time on
-    // the shared SQLite handle without blocking the stdin reader.
     let conn = Arc::new(Mutex::new(conn));
 
-    let started_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let now_iso = started_at.clone();
+    // Set up graceful shutdown handler for SIGINT/Ctrl+C and SIGTERM (via ctrlc termination feature)
+    let shutdown_requested = Arc::new(AtomicBool::new(false));
+    let shutdown_for_handler = shutdown_requested.clone();
+    let conn_for_handler = conn.clone();
+
+    ctrlc::set_handler(move || {
+        shutdown_for_handler.store(true, Ordering::SeqCst);
+        let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        if let Ok(mut locked_conn) = conn_for_handler.lock() {
+            if let Ok(cancelled) = repo::cancel_active_runs_on_shutdown(&mut locked_conn, &now_iso) {
+                eprintln!("graceful shutdown: cancelled {} active run(s)", cancelled.len());
+            }
+        }
+    }).expect("Failed to set Ctrl+C handler");
+
+    // Startup reconciliation of crash-orphaned runs
+    let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let reconciled = repo::reconcile_orphaned_runs(&mut conn.lock().unwrap(), &now_iso).unwrap_or_default();
     if !reconciled.is_empty() {
         eprintln!("reconciled {} orphaned run(s) to failed", reconciled.len());
     }
 
     let pid = std::process::id();
+    let started_at = now_iso.clone();
 
     // Out-of-band channel: reader thread spawns a worker per request; each worker
     // holds the connection lock while dispatching and encodes the response.
@@ -45,9 +59,13 @@ fn main() -> io::Result<()> {
     // Reader thread: reads stdin line-by-line, spawns one worker thread per frame.
     {
         let tx_clone = tx.clone();
+        let shutdown_for_reader = shutdown_requested.clone();
         thread::spawn(move || {
             let stdin = io::stdin();
             for line in stdin.lock().lines() {
+                if shutdown_for_reader.load(Ordering::SeqCst) {
+                    break;
+                }
                 let Ok(raw) = line else { break };
                 if raw.trim().is_empty() {
                     continue;

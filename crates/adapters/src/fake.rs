@@ -64,7 +64,10 @@ impl FakeAdapter {
             let ev = self.recorded[self.cursor].clone();
             let kind = ev.kind;
             self.cursor += 1;
-            let _ = tx.send(ev);
+            // Return error if receiver has been dropped (channel closed) instead of silently dropping events
+            tx.send(ev).map_err(|_| {
+                AdapterError::Other("event channel closed: receiver dropped".to_string())
+            })?;
 
             if matches!(
                 kind,
@@ -126,12 +129,15 @@ impl AgentAdapter for FakeAdapter {
         if !self.stopped {
             self.stopped = true;
             if let Some(tx) = self.tx.take() {
-                let _ = tx.send(AdapterEvent {
+                // Return error if receiver dropped instead of silently ignoring
+                tx.send(AdapterEvent {
                     ts: "2026-12-28T23:00:59Z".to_string(),
                     kind: AdapterEventKind::Cancelled,
                     summary: "Fake session stopped".to_string(),
                     payload: serde_json::json!({ "reason": "stop_called" }),
-                });
+                }).map_err(|_| {
+                    AdapterError::Other("event channel closed: receiver dropped".to_string())
+                })?;
             }
         }
         Ok(())
