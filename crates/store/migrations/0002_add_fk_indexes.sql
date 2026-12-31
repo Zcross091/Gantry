@@ -1,3 +1,5 @@
+-- Foreign key indexes for runs table (0002_add_fk_indexes.sql)
+-- Added for query performance on FK columns referenced in daemon queries.
 -- Workbench SQLite migration 0002: Add FK indexes on runs table
 -- Driver assumption: rusqlite with embedded migrations and WAL mode.
 
