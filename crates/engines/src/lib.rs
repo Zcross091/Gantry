@@ -7,6 +7,7 @@ pub enum EngineKind {
     Generic,
     Godot,
     Unreal,
+    Unity,
     AndroidStudio,
 }
 
@@ -29,16 +30,10 @@ pub struct EngineProfile {
 /// Detects project engine type using well-known root marker files only.
 /// Always defaults cache_mode to `Isolated` until Spike 4d measurements confirm
 /// copy-on-write cloning is safe on target filesystems.
+/// Checks Unreal (*.uproject) before Godot (project.godot) to handle mixed repos.
+/// Checks Unity (Assets + ProjectSettings) after Unreal but before Godot.
 pub fn detect_engine(repo_root: &Path) -> EngineProfile {
-    if repo_root.join("project.godot").exists() {
-        return EngineProfile {
-            kind: EngineKind::Godot,
-            default_cache_mode: CacheMode::Isolated,
-            cache_dirs: vec![".godot".to_string()],
-            marker_files: vec!["project.godot".to_string()],
-        };
-    }
-
+    // Check Unreal first (*.uproject)
     if let Ok(entries) = std::fs::read_dir(repo_root) {
         for entry in entries.flatten() {
             if entry
@@ -60,6 +55,36 @@ pub fn detect_engine(repo_root: &Path) -> EngineProfile {
                 };
             }
         }
+    }
+
+    // Unity detection - check for Unity project structure (Assets + ProjectSettings)
+    if repo_root.join("Assets").exists() && repo_root.join("ProjectSettings").exists() {
+        return EngineProfile {
+            kind: EngineKind::Unity,
+            default_cache_mode: CacheMode::Isolated,
+            cache_dirs: vec![
+                "Library".to_string(),
+                "Temp".to_string(),
+                "Logs".to_string(),
+                "obj".to_string(),
+                "Build".to_string(),
+            ],
+            marker_files: vec![
+                "Assets".to_string(),
+                "ProjectSettings".to_string(),
+                "Packages/manifest.json".to_string(),
+            ],
+        };
+    }
+
+    // Check Godot (project.godot)
+    if repo_root.join("project.godot").exists() {
+        return EngineProfile {
+            kind: EngineKind::Godot,
+            default_cache_mode: CacheMode::Isolated,
+            cache_dirs: vec![".godot".to_string()],
+            marker_files: vec!["project.godot".to_string()],
+        };
     }
 
     if repo_root.join("settings.gradle.kts").exists()
@@ -126,5 +151,59 @@ mod tests {
         let generic = temp_dir("generic");
         assert_eq!(detect_engine(&generic).kind, EngineKind::Generic);
         let _ = fs::remove_dir_all(generic);
+    }
+
+    #[test]
+    fn detects_unity_and_cache_dirs() {
+        let unity = temp_dir("unity");
+        fs::create_dir_all(unity.join("Assets")).unwrap();
+        fs::create_dir_all(unity.join("ProjectSettings")).unwrap();
+        fs::create_dir_all(unity.join("Packages")).unwrap();
+        fs::write(unity.join("Packages/manifest.json"), "{}").unwrap();
+        let profile = detect_engine(&unity);
+        assert_eq!(profile.kind, EngineKind::Unity);
+        assert_eq!(profile.default_cache_mode, CacheMode::Isolated);
+        assert!(profile.cache_dirs.contains(&"Library".to_string()));
+        assert!(profile.cache_dirs.contains(&"Temp".to_string()));
+        assert!(profile.cache_dirs.contains(&"Logs".to_string()));
+        assert!(profile.cache_dirs.contains(&"obj".to_string()));
+        assert!(profile.cache_dirs.contains(&"Build".to_string()));
+        let _ = fs::remove_dir_all(unity);
+    }
+
+    #[test]
+    fn detects_unreal_before_godot_in_mixed_repo() {
+        let dir = temp_dir("mixed");
+        fs::write(dir.join("project.godot"), "config_version=5\n").unwrap();
+        fs::write(dir.join("MyProject.uproject"), "{}").unwrap();
+        let profile = detect_engine(&dir);
+        assert_eq!(profile.kind, EngineKind::Unreal);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detects_unity_before_godot_in_mixed_repo() {
+        let dir = temp_dir("mixed_unity_godot");
+        fs::write(dir.join("project.godot"), "config_version=5\n").unwrap();
+        fs::create_dir_all(dir.join("Assets")).unwrap();
+        fs::create_dir_all(dir.join("ProjectSettings")).unwrap();
+        fs::create_dir_all(dir.join("Packages")).unwrap();
+        fs::write(dir.join("Packages/manifest.json"), "{}").unwrap();
+        let profile = detect_engine(&dir);
+        assert_eq!(profile.kind, EngineKind::Unity);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detects_unreal_before_unity_in_mixed_repo() {
+        let dir = temp_dir("mixed_unreal_unity");
+        fs::create_dir_all(dir.join("Assets")).unwrap();
+        fs::create_dir_all(dir.join("ProjectSettings")).unwrap();
+        fs::create_dir_all(dir.join("Packages")).unwrap();
+        fs::write(dir.join("Packages/manifest.json"), "{}").unwrap();
+        fs::write(dir.join("MyProject.uproject"), "{}").unwrap();
+        let profile = detect_engine(&dir);
+        assert_eq!(profile.kind, EngineKind::Unreal);
+        let _ = fs::remove_dir_all(dir);
     }
 }

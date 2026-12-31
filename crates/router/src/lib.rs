@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Duration;
 use thiserror::Error;
 
 const KEYRING_SERVICE: &str = "gantry.workbench";
@@ -12,6 +13,8 @@ pub enum RouterError {
     NoEligibleProfile(String),
     #[error("all profiles exhausted for rule {0}")]
     AllProfilesExhausted(String),
+    #[error("circuit tripped: all {0} retry attempts failed")]
+    RetryExhausted(u32),
     #[error("keyring error: {0}")]
     Keyring(String),
 }
@@ -80,12 +83,59 @@ pub struct RouteProfile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RouteRule {
     pub id: String,
     pub primary_profile_id: String,
     pub fallback_profile_id: Option<String>,
     pub failover_on_429: bool,
     pub failover_on_timeout: bool,
+    #[serde(default = "default_failover_on_server_error")]
+    pub failover_on_server_error: bool,
+    /// Maximum number of retry attempts on the selected profile before the
+    /// circuit trips. Excluding the initial attempt, a value of `3` means up
+    /// to 3 backoff sleeps. Defaults to 3 for JSON deserialization so legacy
+    /// rules loaded from disk keep working.
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    /// Base delay for the exponential backoff schedule, in milliseconds.
+    #[serde(default = "default_initial_backoff_ms")]
+    pub initial_backoff_ms: u64,
+    /// Upper bound for a single backoff delay, in milliseconds.
+    #[serde(default = "default_max_backoff_ms")]
+    pub max_backoff_ms: u64,
+}
+
+fn default_failover_on_server_error() -> bool {
+    true
+}
+
+fn default_max_retries() -> u32 {
+    3
+}
+
+fn default_initial_backoff_ms() -> u64 {
+    100
+}
+
+fn default_max_backoff_ms() -> u64 {
+    5_000
+}
+
+impl Default for RouteRule {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            primary_profile_id: String::new(),
+            fallback_profile_id: None,
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: default_failover_on_server_error(),
+            max_retries: default_max_retries(),
+            initial_backoff_ms: default_initial_backoff_ms(),
+            max_backoff_ms: default_max_backoff_ms(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,9 +157,41 @@ pub struct BudgetWarning {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchFailure {
     Http429RateLimit,
+    Http5xxTransient,
     Timeout,
     NetworkUnreachable,
     Fatal,
+    /// Terminal state: all `max_retries` attempts have been exhausted on the
+    /// selected profile. Callers must not retry further without re-selecting.
+    RetryExhausted,
+}
+
+/// Jittered exponential backoff schedule for retry attempt `attempt`
+/// (0-based), computed from a rule's backoff parameters.
+///
+/// The delay is `min(initial * 2^attempt, cap)` plus full jitter, where the
+/// jitter is `random(0..=delay) / 2`. The halved jitter bounds the delay to
+/// `[50% * base, 100% * base]`, which both spreads concurrent retries across
+/// the window (preventing a thundering herd on a shared fallback) and keeps
+/// the first attempt near-instant.
+pub fn backoff_delay_ms(attempt: u32, rule: &RouteRule) -> u64 {
+    let exponential = rule
+        .initial_backoff_ms
+        .saturating_mul(1u64 << attempt.min(32));
+    let capped = exponential.min(rule.max_backoff_ms).saturating_add(1);
+    let jitter = (rand::random::<u64>() % (capped + 1)) / 2;
+    // `capped` is always at least 1, so `capped/2` stays within `capped`.
+    capped - jitter
+}
+
+/// Computes and sleeps for the retry delay before attempt `attempt` (0-based),
+/// using `sleep_fn` so tests can observe delays without real waits.
+pub fn sleep_before_retry(
+    attempt: u32,
+    rule: &RouteRule,
+    sleep_fn: &mut impl FnMut(Duration),
+) {
+    sleep_fn(Duration::from_millis(backoff_delay_ms(attempt, rule)));
 }
 
 #[derive(Debug, Clone)]
@@ -134,10 +216,11 @@ pub fn select_route(
 
     let should_failover = match prior_failure {
         Some(DispatchFailure::Http429RateLimit) => rule.failover_on_429,
+        Some(DispatchFailure::Http5xxTransient) => rule.failover_on_server_error,
         Some(DispatchFailure::Timeout | DispatchFailure::NetworkUnreachable) => {
             rule.failover_on_timeout
         }
-        Some(DispatchFailure::Fatal) | None => false,
+        Some(DispatchFailure::Fatal | DispatchFailure::RetryExhausted) | None => false,
     };
 
     if should_failover {
@@ -148,7 +231,9 @@ pub fn select_route(
         }
         let cause = match prior_failure {
             Some(DispatchFailure::Http429RateLimit) => "http_429_rate_limit",
+            Some(DispatchFailure::Http5xxTransient) => "http_5xx_transient",
             Some(DispatchFailure::Timeout) => "timeout",
+            Some(DispatchFailure::RetryExhausted) => "retry_exhausted",
             _ => "network_unreachable",
         };
         return Ok(RouteDecision {
@@ -238,6 +323,10 @@ mod tests {
             fallback_profile_id: Some("prof_free".into()),
             failover_on_429: true,
             failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 5_000,
         };
         let decision = select_route(&rule, &sample_profiles(), &keys, None).unwrap();
         assert_eq!(decision.profile.key_ref, "KEY_REF_1");
@@ -256,6 +345,10 @@ mod tests {
             fallback_profile_id: Some("prof_free".into()),
             failover_on_429: true,
             failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 5_000,
         };
         let decision = select_route(
             &rule,
@@ -269,5 +362,114 @@ mod tests {
         assert_eq!(fo.from_key_ref, "KEY_REF_1");
         assert_eq!(fo.to_key_ref, "KEY_REF_2");
         assert_eq!(fo.cause, "http_429_rate_limit");
+    }
+
+    #[test]
+    fn fails_over_on_http_5xx_without_leaking_keys() {
+        let mut keys = InMemoryKeyStore::default();
+        keys.insert("KEY_REF_1", "placeholder-not-real-1");
+        keys.insert("KEY_REF_2", "placeholder-not-real-2");
+        let rule = RouteRule {
+            id: "rule_default".into(),
+            primary_profile_id: "prof_paid".into(),
+            fallback_profile_id: Some("prof_free".into()),
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 5_000,
+        };
+        let decision = select_route(
+            &rule,
+            &sample_profiles(),
+            &keys,
+            Some(DispatchFailure::Http5xxTransient),
+        )
+        .unwrap();
+        assert_eq!(decision.profile.id, "prof_free");
+        let fo = decision.failover.unwrap();
+        assert_eq!(fo.from_key_ref, "KEY_REF_1");
+        assert_eq!(fo.to_key_ref, "KEY_REF_2");
+        assert_eq!(fo.cause, "http_5xx_transient");
+    }
+
+    #[test]
+    fn does_not_failover_on_http_5xx_when_disabled() {
+        let mut keys = InMemoryKeyStore::default();
+        keys.insert("KEY_REF_1", "placeholder-not-real-1");
+        keys.insert("KEY_REF_2", "placeholder-not-real-2");
+        let rule = RouteRule {
+            id: "rule_default".into(),
+            primary_profile_id: "prof_paid".into(),
+            fallback_profile_id: Some("prof_free".into()),
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: false,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 5_000,
+        };
+        let decision = select_route(
+            &rule,
+            &sample_profiles(),
+            &keys,
+            Some(DispatchFailure::Http5xxTransient),
+        )
+        .unwrap();
+        // Should stay on primary when failover_on_server_error is false
+        assert_eq!(decision.profile.id, "prof_paid");
+        assert!(decision.failover.is_none());
+    }
+
+    #[test]
+    fn backoff_delay_increases_and_caps_at_max() {
+        let rule = RouteRule {
+            id: "rule_test".into(),
+            primary_profile_id: "p".into(),
+            fallback_profile_id: None,
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 500,
+        };
+        // Attempt 0: ~50-100ms (capped base 100, jitter halves it)
+        let d0 = backoff_delay_ms(0, &rule);
+        assert!(d0 >= 50 && d0 <= 100, "attempt 0: {d0}");
+        // Attempt 1: ~100-200ms
+        let d1 = backoff_delay_ms(1, &rule);
+        assert!(d1 >= 100 && d1 <= 200, "attempt 1: {d1}");
+        // Attempt 2: ~200-400ms
+        let d2 = backoff_delay_ms(2, &rule);
+        assert!(d2 >= 200 && d2 <= 400, "attempt 2: {d2}");
+        // Attempt 3: ~400-500ms (capped at 500)
+        let d3 = backoff_delay_ms(3, &rule);
+        assert!(d3 >= 250 && d3 <= 500, "attempt 3: {d3}");
+        // Attempt 10: capped at 500
+        let d10 = backoff_delay_ms(10, &rule);
+        assert!(d10 >= 250 && d10 <= 500, "attempt 10: {d10}");
+    }
+
+    #[test]
+    fn sleep_before_retry_uses_provided_sleep_fn() {
+        let rule = RouteRule {
+            id: "rule_test".into(),
+            primary_profile_id: "p".into(),
+            fallback_profile_id: None,
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 500,
+        };
+        let mut calls = Vec::new();
+        sleep_before_retry(0, &rule, &mut |d| calls.push(d));
+        sleep_before_retry(1, &rule, &mut |d| calls.push(d));
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].as_millis() >= 50 && calls[0].as_millis() <= 100);
+        assert!(calls[1].as_millis() >= 100 && calls[1].as_millis() <= 200);
     }
 }
