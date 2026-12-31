@@ -34,7 +34,7 @@ pub fn insert_project(conn: &Connection, p: &Project) -> Result<()> {
 pub fn insert_workspace(conn: &Connection, w: &Workspace) -> Result<()> {
     conn.execute(
         "INSERT INTO workspaces (id, project_id, branch_name, worktree_path, base_commit, engine_profile, cache_mode, status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'isolated', 'ready', ?7, ?8)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             w.id,
             w.project_id,
@@ -42,6 +42,8 @@ pub fn insert_workspace(conn: &Connection, w: &Workspace) -> Result<()> {
             w.worktree_path,
             w.base_commit,
             w.engine_profile.as_str(),
+            w.cache_mode.as_str(),
+            w.status.as_str(),
             w.created_at,
             w.updated_at
         ],
