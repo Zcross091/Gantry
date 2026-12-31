@@ -61,6 +61,23 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         tx.commit()?;
     }
 
+    // FK indexes migration (0002)
+    let _idxs_applied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        ["0002_add_fk_indexes"],
+        |row| row.get(0),
+    )?;
+
+    if !_idxs_applied {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("../migrations/0002_add_fk_indexes.sql"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            ["0002_add_fk_indexes"],
+        )?;
+        tx.commit()?;
+    }
+
     Ok(())
 }
 
@@ -75,7 +92,7 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
     }
 
     #[test]
