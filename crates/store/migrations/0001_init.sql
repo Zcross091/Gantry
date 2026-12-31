@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS provider_profiles (
     provider        TEXT NOT NULL,
     tier            TEXT NOT NULL CHECK (tier IN ('paid', 'free')),
     model_id        TEXT NOT NULL,
-    key_ref         TEXT NOT NULL,
+    key_ref         TEXT NOT NULL CHECK (key_ref LIKE 'KEY_REF_%'),
     enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     soft_budget_usd REAL CHECK (soft_budget_usd IS NULL OR soft_budget_usd >= 0),
     budget_window   TEXT CHECK (budget_window IS NULL OR budget_window IN ('daily', 'monthly')),

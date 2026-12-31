@@ -61,6 +61,23 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         tx.commit()?;
     }
 
+    // FK indexes migration (0002)
+    let _idxs_applied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        ["0002_add_fk_indexes"],
+        |row| row.get(0),
+    )?;
+
+    if !_idxs_applied {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("../migrations/0002_add_fk_indexes.sql"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            ["0002_add_fk_indexes"],
+        )?;
+        tx.commit()?;
+    }
+
     Ok(())
 }
 
@@ -75,7 +92,7 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
     }
 
     #[test]
@@ -108,6 +125,30 @@ mod tests {
                 [ts],
             )
             .expect_err("invalid state should be rejected by CHECK constraint");
+        assert!(err.to_string().contains("CHECK constraint"));
+    }
+
+    #[test]
+    fn enforces_key_ref_check_constraint() {
+        let conn = open_in_memory().expect("open in-memory db");
+        let ts = "2026-12-28T23:00:00Z";
+
+        // valid opaque handle accepted
+        conn.execute(
+            "INSERT INTO provider_profiles (id, display_name, provider, tier, model_id, key_ref, created_at, updated_at)
+             VALUES ('pp1', 'Default', 'anthropic', 'paid', 'claude-opus-4-8', 'KEY_REF_1', ?1, ?1)",
+            [ts],
+        )
+        .expect("opaque handle should be accepted");
+
+        // raw key rejected by CHECK constraint
+        let err = conn
+            .execute(
+                "INSERT INTO provider_profiles (id, display_name, provider, tier, model_id, key_ref, created_at, updated_at)
+                 VALUES ('pp2', 'Bad', 'anthropic', 'paid', 'claude-opus-4-8', 'sk-raw-key', ?1, ?1)",
+                [ts],
+            )
+            .expect_err("raw key_ref should be rejected by CHECK constraint");
         assert!(err.to_string().contains("CHECK constraint"));
     }
 }
