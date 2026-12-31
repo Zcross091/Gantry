@@ -1,0 +1,103 @@
+# CodeRabbit Review Configuration - Gantry
+# Schema: https://www.coderabbit.ai/integrations/schema.v2.json
+
+reviews:
+  # Profile: "assertive" = thorough/aggressive
+  profile: "assertive"
+
+  # High-level summary at the top of the review
+  high_level_summary: true
+
+  # Walkthrough with per-file changes explanation
+  review_status: true
+  review_info: true
+  review_details: true
+
+  # Sequence diagrams for understanding the flow of changes
+  sequence_diagrams: true
+
+  # Estimate code review effort (helpful for planning)
+  estimate_code_review_effort: true
+
+  # Auto-generate review labels
+  suggested_labels: true
+
+  # Auto-assign reviewers based on file paths
+  auto_assign_reviewers: true
+
+  # Custom review instructions (applied globally)
+  merge_risk_instructions: |
+    - Rust: Check for unwraps, expects in production code; prefer `?` operator
+    - Rust: Verify error types propagate correctly
+    - Rust: Check for potential race conditions in concurrent code
+    - Rust: Database migrations must be backward-compatible
+    - TypeScript/React: No `any` types; functional components only
+    - Tauri: Validate all IPC commands; check for deprecated APIs
+
+  security_risk_instructions: |
+    - Check for injection vulnerabilities (SQL, shell, command injection)
+    - Verify API keys and secrets are not logged or exposed in error messages
+    - Ensure database queries use parameterized statements
+    - Check for XSS in user-facing UI components
+    - Verify OS keyring usage follows the project's SECURITY.md guidelines
+
+  # Path-specific instructions (V2 path_instructions)
+  path_instructions:
+    - path: "crates/**"
+      instructions: |
+        Rust crates:
+        - Prefer iterators over manual loops where idiomatic
+        - Use `thiserror` or `anyhow` for error handling; avoid `.unwrap()` in library code
+        - Verify SQLite migrations are idempotent and guarded by `IF NOT EXISTS`
+        - Check that foreign key constraints have matching indexes
+        - Ensure WAL mode is configured for concurrent access
+        - Avoid hardcoded timestamps; use `chrono::Utc::now()`
+
+    - path: "src/**/*.tsx"
+      instructions: |
+        React 19 + TypeScript:
+        - Functional components only (no class components)
+        - TypeScript strict mode: no `any` types
+        - Prefer `useCallback`/`useMemo` for performance-critical hooks
+        - Check accessibility: `aria-*` labels, keyboard navigation
+
+    - path: "apps/desktop/**"
+      instructions: |
+        Tauri 2 desktop shell:
+        - Use `#[tauri::command]` with proper input validation
+        - Check for deprecated Tauri 2 APIs (use `tauri.conf.json` v2 schema)
+        - IPC commands must validate inputs before passing to backend
+        - CSP in `tauri.conf.json` must be set (never `null`)
+
+    - path: "crates/store/migrations/**"
+      instructions: |
+        SQLite migrations:
+        - All DDL must be `IF NOT EXISTS` for idempotency
+        - Foreign key columns with `ON DELETE` actions must have matching indexes
+        - New columns must have default values or be nullable
+        - Never alter existing column types (add new column + backfill)
+
+    - path: "crates/daemon/**"
+      instructions: |
+        Daemon RPC layer:
+        - All RPC methods must be dispatched (no catch-all "not implemented")
+        - Signal handling (SIGINT/SIGTERM) required for clean shutdown
+        - No hardcoded timestamps; use dynamic `now_iso`
+        - Verify request/response types match the JSON-RPC 2.0 spec
+
+  # Finishing touches
+  finishing_touches:
+    unit_tests:
+      enabled: true
+    simplify:
+      enabled: true
+    autofix:
+      enabled: true
+    fix_ci:
+      enabled: true
+
+  # Pre-merge checks
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: "Conventional commit format: type(scope): description"
