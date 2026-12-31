@@ -2,12 +2,19 @@ mod dispatcher;
 
 use std::io::{self, BufRead, Write};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}, Mutex};
+use std::thread;
 use workbench_core::{RpcRequest, RpcResponse, ERR_PARSE};
 use workbench_store::{open_and_migrate, open_in_memory, repo};
 
 /// Entry point for `workbench-daemon` (Gantry background orchestrator).
 /// Runs startup crash reconciliation immediately after opening SQLite, then serves
 /// newline-delimited JSON-RPC 2.0 frames over stdio for deterministic local testing.
+///
+/// Each RPC request is dispatched on its own thread (via a channel) so a slow or
+/// long-running call (e.g. `event.replay` over a large window, or a future network
+/// RPC method) no longer blocks the stdin read loop or other in-flight requests.
+/// Responses are written back to stdout under a single writer lock, one JSON line
+/// per request, preserving JSON-RPC ordering with respect to each request's reply.
 ///
 /// Platform-specific local socket transport (macOS Unix domain socket with 0600 mode
 /// and Windows SID-restricted named pipe) will attach to `dispatcher::dispatch` once
@@ -44,34 +51,65 @@ fn main() -> io::Result<()> {
 
     let pid = std::process::id();
     let started_at = now_iso.clone();
-    let stdin = io::stdin();
+
+    // Out-of-band channel: reader thread spawns a worker per request; each worker
+    // holds the connection lock while dispatching and encodes the response.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+
+    // Reader thread: reads stdin line-by-line, spawns one worker thread per frame.
+    {
+        let tx_clone = tx.clone();
+        let shutdown_for_reader = shutdown_requested.clone();
+        thread::spawn(move || {
+            let stdin = io::stdin();
+            for line in stdin.lock().lines() {
+                if shutdown_for_reader.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(raw) = line else { break };
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let conn_thread = conn.clone();
+                let tx_item = tx_clone.clone();
+                let started_at = started_at.clone();
+                thread::spawn(move || {
+                    let resp = match serde_json::from_str::<RpcRequest>(&raw) {
+                        Ok(req) => {
+                            let mut locked_conn = conn_thread.lock().expect("connection poisoned");
+                            // Recompute wall-clock time per request so audit events
+                            // reflect when the call actually ran, not process start.
+                            let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                            dispatcher::dispatch(&mut locked_conn, &req, pid, &started_at, &now_iso)
+                        }
+                        Err(err) => RpcResponse::err(
+                            serde_json::Value::Null,
+                            ERR_PARSE,
+                            format!("parse error: {err}"),
+                        ),
+                    };
+                    let encoded = match serde_json::to_string(&resp) {
+                        Ok(encoded) => encoded,
+                        Err(err) => {
+                            eprintln!("failed to encode response: {err}");
+                            return;
+                        }
+                    };
+                    if tx_item.send(encoded).is_err() {
+                        // Main writer has exited; stop.
+                        return;
+                    }
+                });
+            }
+            // Drop the shared clone so the writer knows all workers are done.
+            drop(tx_clone);
+        });
+    }
+
+    // Writer loop: serialize responses to stdout one JSON line at a time.
     let stdout = io::stdout();
     let mut out = stdout.lock();
-
-    // Main RPC dispatch loop - exits cleanly on signal
-    for line in stdin.lock().lines() {
-        if shutdown_requested.load(Ordering::SeqCst) {
-            eprintln!("daemon shutdown signal received, exiting RPC loop");
-            break;
-        }
-        let raw = line?;
-        if raw.trim().is_empty() {
-            continue;
-        }
-        let resp = {
-            // Lock connection only for the duration of this request
-            let mut locked_conn = conn.lock().expect("connection poisoned");
-            let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            match serde_json::from_str::<RpcRequest>(&raw) {
-                Ok(req) => dispatcher::dispatch(&mut locked_conn, &req, pid, &started_at, &now_iso),
-                Err(err) => RpcResponse::err(
-                    serde_json::Value::Null,
-                    ERR_PARSE,
-                    format!("parse error: {err}"),
-                ),
-            }
-        };
-        let encoded = serde_json::to_string(&resp)?;
+    for encoded in rx {
         writeln!(out, "{encoded}")?;
         out.flush()?;
     }
