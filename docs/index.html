@@ -198,6 +198,14 @@
     .parallel-fig .note li { padding: 9px 0 9px 26px; position: relative; color: #4a4038; font-size: .94rem; border-bottom: 1px dashed var(--line-ink); }
     .parallel-fig .note li::before { content: "▸"; position: absolute; left: 4px; color: var(--blood); font-weight: 700; }
     .parallel-fig .note li strong { color: var(--bone-ink); }
+    .parallel-fig .note .limits { margin-top: 22px; padding: 16px 18px; background: rgba(193,18,31,.07); border: 1px solid rgba(193,18,31,.3); border-radius: 8px; }
+    .parallel-fig .note .limits h4 { font-family: var(--mono); font-size: .7rem; letter-spacing: .12em; text-transform: uppercase; color: var(--blood-deep); margin: 0 0 10px; }
+    .parallel-fig .note .limits ul { list-style: none; padding: 0; margin: 0; }
+    .parallel-fig .note .limits li { padding: 8px 0 8px 22px; position: relative; color: #4a4038; font-size: .88rem; line-height: 1.55; border-bottom: 1px dotted rgba(122,12,21,.25); }
+    .parallel-fig .note .limits li:last-child { border-bottom: 0; padding-bottom: 0; }
+    .parallel-fig .note .limits li::before { content: "✕"; position: absolute; left: 0; color: var(--blood); font-weight: 700; font-size: .8rem; }
+    .parallel-fig .note .limits li strong { color: var(--bone-ink); }
+    .parallel-fig .note .limits code { font-family: var(--mono); font-size: .82em; color: var(--blood-deep); background: rgba(122,12,21,.08); padding: 1px 5px; border-radius: 4px; }
     /* worktree diagram */
     .diag { background: var(--bone-2); border: 1px solid var(--line-ink); border-radius: 10px; padding: 24px; font-family: var(--mono); }
     .diag .repo { border: 2px solid var(--blood-deep); border-radius: 7px; padding: 14px 16px; margin-bottom: 6px; }
@@ -389,6 +397,15 @@
               <li><strong>A 7-state machine</strong> (<code>queued → running → waiting_input / needs_approval → done / failed / cancelled</code>) tracks every run; every transition is a monotonic event persisted to SQLite.</li>
               <li><strong>Closed window ≠ dead agents.</strong> The UI is a thin client. Kill the app and the runs keep going; reopen and it replays the missed events.</li>
             </ul>
+            <div class="limits" role="note" aria-label="Honest limits of Gantry">
+              <h4>Honest limits — read before you plan a fleet</h4>
+              <ul>
+                <li><strong>Parallelism is per-repo, not cross-repo.</strong> Each Gantry project is one git repo, and worktrees are forks of <em>that</em> repo's branch. Running Godot, Unreal, Android, and (soon) Unity "on the same game" means four separate repos — Gantry runs them in parallel, but it will not keep their changes in sync. Cross-engine coherence is a <code>git submodule</code>, shared spec, or manual-merge story. <em>Your</em> workflow, not Gantry's.</li>
+                <li><strong>Unity is <code>Generic</code> today.</strong> Gantry ships first-class profiles for Godot, Unreal, and Android Studio (marker-file detection + engine-aware cache isolation). Unity has no profile yet — a Unity worktree runs fine, but Gantry treats it like any other repo: no cache dirs to isolate, no marker to recognize. First-class Unity support is planned, not shipped.</li>
+                <li><strong>One engine per repo, not two at once.</strong> The isolation trick is per-worktree. Point two worktrees at the same repo's Unreal <code>Intermediate</code>/<code>DerivedDataCache</code> and they'll contend on disk — Gantry keeps worktrees <em>separate</em>, it does not coordinate shared build outputs across worktrees.</li>
+                <li><strong>The concurrency cap and run-spawning loop are still pending.</strong> The state machine, router, and multi-run tracking are in; the <code>run.start</code> dispatch and <code>max_concurrent</code> throttle are on the platform-verification checklist (see <code>docs/architecture.md</code> §5). Today's Gantry is the orchestration <em>backbone</em>, not a finished scheduler.</li>
+              </ul>
+            </div>
           </div>
           <div class="diag" role="img" aria-label="One repository forking into three isolated worktrees, one per engine">
             <div class="repo"><b>your repo / main</b><span>never modified by agents</span></div>
