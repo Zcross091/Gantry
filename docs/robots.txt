@@ -1,0 +1,16 @@
+# Gantry — robots.txt
+# Allows all crawlers to index the site
+User-agent: *
+Allow: /
+
+# Sitemap location
+Sitemap: https://gantry.dev/sitemap.xml
+
+# Disallow non-public/admin paths
+Disallow: /admin/
+Disallow: /private/
+Disallow: /api/
+Disallow: /_next/
+Disallow: /node_modules/
+Disallow: /dist/
+Disallow: /build/
