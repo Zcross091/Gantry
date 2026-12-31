@@ -20,7 +20,7 @@ fn main() -> io::Result<()> {
     };
     let conn = Arc::new(Mutex::new(conn));
 
-    // Set up graceful shutdown handler for SIGINT/SIGTERM/Ctrl+C
+    // Set up graceful shutdown handler for SIGINT/Ctrl+C and SIGTERM (via ctrlc termination feature)
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let shutdown_for_handler = shutdown_requested.clone();
     let conn_for_handler = conn.clone();
