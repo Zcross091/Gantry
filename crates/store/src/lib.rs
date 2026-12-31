@@ -11,6 +11,7 @@ pub use rusqlite;
 use rusqlite::{Connection, Result};
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
+const MIGRATION_0002: &str = include_str!("../migrations/0002_add_fk_indexes.sql");
 
 /// Opens a SQLite connection configured with WAL mode, foreign keys, and busy timeout,
 /// then applies embedded migrations idempotently.
@@ -45,18 +46,36 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         );",
     )?;
 
-    let already_applied: bool = conn.query_row(
+    // Migration 0001
+    let already_applied_0001: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
         ["0001_init"],
         |row| row.get(0),
     )?;
 
-    if !already_applied {
+    if !already_applied_0001 {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(MIGRATION_0001)?;
         tx.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             ["0001_init"],
+        )?;
+        tx.commit()?;
+    }
+
+    // Migration 0002
+    let already_applied_0002: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        ["0002_add_fk_indexes"],
+        |row| row.get(0),
+    )?;
+
+    if !already_applied_0002 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(MIGRATION_0002)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            ["0002_add_fk_indexes"],
         )?;
         tx.commit()?;
     }
@@ -75,7 +94,7 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
     }
 
     #[test]
