@@ -7,6 +7,7 @@ pub enum EngineKind {
     Generic,
     Godot,
     Unreal,
+    Unity,
     AndroidStudio,
 }
 
@@ -60,6 +61,26 @@ pub fn detect_engine(repo_root: &Path) -> EngineProfile {
                 };
             }
         }
+    }
+
+    // Unity detection - check for Unity project structure
+    if repo_root.join("Assets").exists() && repo_root.join("ProjectSettings").exists() {
+        return EngineProfile {
+            kind: EngineKind::Unity,
+            default_cache_mode: CacheMode::Isolated,
+            cache_dirs: vec![
+                "Library".to_string(),
+                "Temp".to_string(),
+                "Logs".to_string(),
+                "obj".to_string(),
+                "Build".to_string(),
+            ],
+            marker_files: vec![
+                "Assets".to_string(),
+                "ProjectSettings".to_string(),
+                "Packages/manifest.json".to_string(),
+            ],
+        };
     }
 
     if repo_root.join("settings.gradle.kts").exists()
@@ -126,5 +147,23 @@ mod tests {
         let generic = temp_dir("generic");
         assert_eq!(detect_engine(&generic).kind, EngineKind::Generic);
         let _ = fs::remove_dir_all(generic);
+    }
+
+    #[test]
+    fn detects_unity_and_cache_dirs() {
+        let unity = temp_dir("unity");
+        fs::create_dir_all(unity.join("Assets")).unwrap();
+        fs::create_dir_all(unity.join("ProjectSettings")).unwrap();
+        fs::create_dir_all(unity.join("Packages")).unwrap();
+        fs::write(unity.join("Packages/manifest.json"), "{}").unwrap();
+        let profile = detect_engine(&unity);
+        assert_eq!(profile.kind, EngineKind::Unity);
+        assert_eq!(profile.default_cache_mode, CacheMode::Isolated);
+        assert!(profile.cache_dirs.contains(&"Library".to_string()));
+        assert!(profile.cache_dirs.contains(&"Temp".to_string()));
+        assert!(profile.cache_dirs.contains(&"Logs".to_string()));
+        assert!(profile.cache_dirs.contains(&"obj".to_string()));
+        assert!(profile.cache_dirs.contains(&"Build".to_string()));
+        let _ = fs::remove_dir_all(unity);
     }
 }
