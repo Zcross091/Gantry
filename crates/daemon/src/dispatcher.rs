@@ -108,6 +108,17 @@ pub fn dispatch(
             Ok(notifications) => RpcResponse::ok(id, json!({ "notifications": notifications })),
             Err(e) => RpcResponse::err(id, -32603, e.to_string()),
         },
+        "daemon.shutdown" => {
+            // Intentional stop: cancel all active runs so a restart does not
+            // reconcile them as crash-orphaned (mirrors the SIGINT/SIGTERM path).
+            match repo::cancel_active_runs_on_shutdown(conn, now_iso) {
+                Ok(cancelled) => RpcResponse::ok(
+                    id,
+                    json!({ "cancelled_runs": cancelled, "shutting_down": true }),
+                ),
+                Err(e) => RpcResponse::err(id, -32603, e.to_string()),
+            }
+        }
         other => RpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not implemented yet: {other}")),
     }
 }

@@ -216,6 +216,33 @@ pub fn reconcile_orphaned_runs(
     Ok(ids)
 }
 
+/// On graceful shutdown, mark all non-terminal runs as `cancelled` (not `failed`)
+/// so the audit trail records an intentional stop rather than a crash.
+pub fn cancel_active_runs_on_shutdown(
+    conn: &mut Connection,
+    now_iso: &str,
+) -> std::result::Result<Vec<String>, StoreError> {
+    let ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM runs WHERE state IN ('queued', 'running', 'waiting_input', 'needs_approval')",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>>>()?
+    };
+
+    for id in &ids {
+        transition_run_atomic(
+            conn,
+            id,
+            RunState::Cancelled,
+            "daemon_shutdown",
+            "daemon.signal_handler",
+            now_iso,
+        )?;
+    }
+    Ok(ids)
+}
+
 pub fn acknowledge_notification(conn: &Connection, notification_id: &str, now_iso: &str) -> Result<usize> {
     conn.execute(
         "UPDATE notifications SET acknowledged_at = ?1 WHERE id = ?2",
