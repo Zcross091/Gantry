@@ -132,6 +132,7 @@ Every message is a single UTF-8 JSON object followed by `\n`, adhering to **JSON
 | `terminal.resize` | Notify PTY of terminal dimensions change | `{ session_id, cols, rows }` | `{ ok: true }` |
 | `terminal.detach` | Detach terminal stream without killing the run | `{ session_id }` | `{ ok: true }` |
 | `event.subscribe` | Subscribe to live events starting after `after_seq` | `{ after_seq, run_id? }` | `{ subscription_id, latest_seq }` |
+| `event.unsubscribe` | Cancel an active event subscription | `{ subscription_id }` | `{ unsubscribed: true }` |
 | `event.replay` | Fetch a bounded historical slice of events | `{ after_seq, limit, run_id? }` | `{ events: [...], next_seq }` |
 | `router.list_profiles` | List configured provider profiles (metadata only) | `{}` | `{ profiles: [{ id, provider, tier, key_ref, enabled }] }` |
 | `router.test_key_ref` | Verify a `key_ref` exists in OS keyring without returning the secret | `{ key_ref }` | `{ key_ref, present: boolean }` |
