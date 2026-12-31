@@ -34,7 +34,7 @@ pub fn insert_project(conn: &Connection, p: &Project) -> Result<()> {
 pub fn insert_workspace(conn: &Connection, w: &Workspace) -> Result<()> {
     conn.execute(
         "INSERT INTO workspaces (id, project_id, branch_name, worktree_path, base_commit, engine_profile, cache_mode, status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'isolated', 'ready', ?7, ?8)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             w.id,
             w.project_id,
@@ -42,6 +42,8 @@ pub fn insert_workspace(conn: &Connection, w: &Workspace) -> Result<()> {
             w.worktree_path,
             w.base_commit,
             w.engine_profile.as_str(),
+            w.cache_mode.as_str(),
+            w.status.as_str(),
             w.created_at,
             w.updated_at
         ],
@@ -210,6 +212,33 @@ pub fn reconcile_orphaned_runs(
             RunState::Failed,
             "daemon_crash_reconciled",
             "daemon.startup_reconcile",
+            now_iso,
+        )?;
+    }
+    Ok(ids)
+}
+
+/// On graceful shutdown, mark all non-terminal runs as `cancelled` (not `failed`)
+/// so the audit trail records an intentional stop rather than a crash.
+pub fn cancel_active_runs_on_shutdown(
+    conn: &mut Connection,
+    now_iso: &str,
+) -> std::result::Result<Vec<String>, StoreError> {
+    let ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM runs WHERE state IN ('queued', 'running', 'waiting_input', 'needs_approval')",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>>>()?
+    };
+
+    for id in &ids {
+        transition_run_atomic(
+            conn,
+            id,
+            RunState::Cancelled,
+            "daemon_shutdown",
+            "daemon.signal_handler",
             now_iso,
         )?;
     }
