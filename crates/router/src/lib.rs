@@ -90,6 +90,8 @@ pub struct RouteRule {
     pub fallback_profile_id: Option<String>,
     pub failover_on_429: bool,
     pub failover_on_timeout: bool,
+    #[serde(default = "default_failover_on_server_error")]
+    pub failover_on_server_error: bool,
     /// Maximum number of retry attempts on the selected profile before the
     /// circuit trips. Excluding the initial attempt, a value of `3` means up
     /// to 3 backoff sleeps. Defaults to 3 for JSON deserialization so legacy
@@ -102,6 +104,10 @@ pub struct RouteRule {
     /// Upper bound for a single backoff delay, in milliseconds.
     #[serde(default = "default_max_backoff_ms")]
     pub max_backoff_ms: u64,
+}
+
+fn default_failover_on_server_error() -> bool {
+    true
 }
 
 fn default_max_retries() -> u32 {
@@ -124,6 +130,7 @@ impl Default for RouteRule {
             fallback_profile_id: None,
             failover_on_429: true,
             failover_on_timeout: true,
+            failover_on_server_error: default_failover_on_server_error(),
             max_retries: default_max_retries(),
             initial_backoff_ms: default_initial_backoff_ms(),
             max_backoff_ms: default_max_backoff_ms(),
@@ -150,6 +157,7 @@ pub struct BudgetWarning {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchFailure {
     Http429RateLimit,
+    Http5xxTransient,
     Timeout,
     NetworkUnreachable,
     Fatal,
@@ -208,6 +216,7 @@ pub fn select_route(
 
     let should_failover = match prior_failure {
         Some(DispatchFailure::Http429RateLimit) => rule.failover_on_429,
+        Some(DispatchFailure::Http5xxTransient) => rule.failover_on_server_error,
         Some(DispatchFailure::Timeout | DispatchFailure::NetworkUnreachable) => {
             rule.failover_on_timeout
         }
@@ -222,6 +231,7 @@ pub fn select_route(
         }
         let cause = match prior_failure {
             Some(DispatchFailure::Http429RateLimit) => "http_429_rate_limit",
+            Some(DispatchFailure::Http5xxTransient) => "http_5xx_transient",
             Some(DispatchFailure::Timeout) => "timeout",
             Some(DispatchFailure::RetryExhausted) => "retry_exhausted",
             _ => "network_unreachable",
@@ -313,6 +323,7 @@ mod tests {
             fallback_profile_id: Some("prof_free".into()),
             failover_on_429: true,
             failover_on_timeout: true,
+            failover_on_server_error: true,
             max_retries: 3,
             initial_backoff_ms: 100,
             max_backoff_ms: 5_000,
@@ -334,6 +345,7 @@ mod tests {
             fallback_profile_id: Some("prof_free".into()),
             failover_on_429: true,
             failover_on_timeout: true,
+            failover_on_server_error: true,
             max_retries: 3,
             initial_backoff_ms: 100,
             max_backoff_ms: 5_000,
@@ -353,6 +365,64 @@ mod tests {
     }
 
     #[test]
+    fn fails_over_on_http_5xx_without_leaking_keys() {
+        let mut keys = InMemoryKeyStore::default();
+        keys.insert("KEY_REF_1", "placeholder-not-real-1");
+        keys.insert("KEY_REF_2", "placeholder-not-real-2");
+        let rule = RouteRule {
+            id: "rule_default".into(),
+            primary_profile_id: "prof_paid".into(),
+            fallback_profile_id: Some("prof_free".into()),
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 5_000,
+        };
+        let decision = select_route(
+            &rule,
+            &sample_profiles(),
+            &keys,
+            Some(DispatchFailure::Http5xxTransient),
+        )
+        .unwrap();
+        assert_eq!(decision.profile.id, "prof_free");
+        let fo = decision.failover.unwrap();
+        assert_eq!(fo.from_key_ref, "KEY_REF_1");
+        assert_eq!(fo.to_key_ref, "KEY_REF_2");
+        assert_eq!(fo.cause, "http_5xx_transient");
+    }
+
+    #[test]
+    fn does_not_failover_on_http_5xx_when_disabled() {
+        let mut keys = InMemoryKeyStore::default();
+        keys.insert("KEY_REF_1", "placeholder-not-real-1");
+        keys.insert("KEY_REF_2", "placeholder-not-real-2");
+        let rule = RouteRule {
+            id: "rule_default".into(),
+            primary_profile_id: "prof_paid".into(),
+            fallback_profile_id: Some("prof_free".into()),
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: false,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 5_000,
+        };
+        let decision = select_route(
+            &rule,
+            &sample_profiles(),
+            &keys,
+            Some(DispatchFailure::Http5xxTransient),
+        )
+        .unwrap();
+        // Should stay on primary when failover_on_server_error is false
+        assert_eq!(decision.profile.id, "prof_paid");
+        assert!(decision.failover.is_none());
+    }
+
+    #[test]
     fn backoff_delay_increases_and_caps_at_max() {
         let rule = RouteRule {
             id: "rule_test".into(),
@@ -360,6 +430,7 @@ mod tests {
             fallback_profile_id: None,
             failover_on_429: true,
             failover_on_timeout: true,
+            failover_on_server_error: true,
             max_retries: 3,
             initial_backoff_ms: 100,
             max_backoff_ms: 500,
@@ -389,6 +460,7 @@ mod tests {
             fallback_profile_id: None,
             failover_on_429: true,
             failover_on_timeout: true,
+            failover_on_server_error: true,
             max_retries: 3,
             initial_backoff_ms: 100,
             max_backoff_ms: 500,
