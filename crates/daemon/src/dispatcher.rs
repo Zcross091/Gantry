@@ -54,6 +54,9 @@ pub fn dispatch(
                 .get("after_seq")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
+            if after_seq < 0 {
+                return RpcResponse::err(id, ERR_INVALID_PARAMS, "after_seq must be non-negative");
+            }
             let limit = req
                 .params
                 .get("limit")
