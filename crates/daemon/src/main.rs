@@ -54,9 +54,9 @@ fn main() -> io::Result<()> {
     let pid = std::process::id();
     let started_at = now_iso.clone();
 
-    // Shared subscription registry: maps subscription_id -> (sender, after_seq, run_id_filter)
-    // The sender is used by the event poller to push notifications.
-    let subscriptions: Arc<Mutex<HashMap<String, (std::sync::mpsc::Sender<RpcNotification>, i64, Option<String>)>>> =
+    // Shared subscription registry: maps subscription_id -> (cursor, run_id_filter)
+    // cursor is the last event seq delivered to this subscriber (advanced on replay and live)
+    let subscriptions: Arc<Mutex<HashMap<String, (i64, Option<String>)>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
     // Channel for the event poller to send notifications to the writer thread
@@ -112,9 +112,9 @@ fn main() -> io::Result<()> {
 
                 // Send notifications to each subscriber
                 for event in &new_events {
-                    for (sub_id, (sender, after_seq, run_id_filter)) in &current_subscriptions {
+                    for (sub_id, (cursor, run_id_filter)) in &current_subscriptions {
                         // Check if this event should be sent to this subscriber
-                        if event.seq <= *after_seq {
+                        if event.seq <= *cursor {
                             continue;
                         }
                         if let Some(filter) = run_id_filter {
@@ -143,8 +143,6 @@ fn main() -> io::Result<()> {
                         // Try to send notification
                         if let Ok(line) = notification.to_ndjson_line() {
                             let _ = notif_tx_poller.send(line);
-                            // Also try direct send to subscriber (for immediate delivery)
-                            let _ = sender.send(notification);
                         }
                     }
                 }

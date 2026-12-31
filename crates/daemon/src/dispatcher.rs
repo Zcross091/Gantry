@@ -19,7 +19,7 @@ pub fn dispatch(
     daemon_pid: u32,
     started_at: &str,
     now_iso: &str,
-    subscriptions: &Arc<Mutex<HashMap<String, (std::sync::mpsc::Sender<RpcNotification>, i64, Option<String>)>>>,
+    subscriptions: &Arc<Mutex<HashMap<String, (i64, Option<String>)>>>,
     notif_tx: &std::sync::mpsc::Sender<String>,
 ) -> RpcResponse {
     let id = req.id.clone();
@@ -99,15 +99,6 @@ pub fn dispatch(
                 .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
                 .unwrap_or(0);
 
-            // Create a channel for this subscription to receive notifications
-            let (notif_sender, _notif_receiver) = std::sync::mpsc::channel::<RpcNotification>();
-
-            // Register the subscription
-            {
-                let mut subs = subscriptions.lock().unwrap();
-                subs.insert(subscription_id.clone(), (notif_sender, after_seq, run_id_filter));
-            }
-
             // Immediately replay any events that occurred after after_seq
             let replay_events = match repo::events_after_seq(conn, after_seq, 100) {
                 Ok(events) => events,
@@ -117,8 +108,14 @@ pub fn dispatch(
                 }
             };
 
-            // Send replay events as notifications
+            // Filter replay by run_id and track cursor
+            let mut cursor = after_seq;
             for event in &replay_events {
+                if let Some(filter) = &run_id_filter {
+                    if event.run_id.as_deref() != Some(filter.as_str()) {
+                        continue;
+                    }
+                }
                 let notification = RpcNotification::new(
                     "event",
                     json!({
@@ -135,13 +132,30 @@ pub fn dispatch(
                         "replay": true,
                     }),
                 );
-
                 if let Ok(line) = notification.to_ndjson_line() {
                     let _ = notif_tx.send(line);
                 }
+                cursor = cursor.max(event.seq);
+            }
+
+            // Register subscription with advanced cursor
+            {
+                let mut subs = subscriptions.lock().unwrap();
+                subs.insert(subscription_id.clone(), (cursor, run_id_filter));
             }
 
             RpcResponse::ok(id, json!({ "subscription_id": subscription_id, "latest_seq": latest_seq }))
+        }
+        "event.unsubscribe" => {
+            let Some(sub_id) = req.params.get("subscription_id").and_then(Value::as_str) else {
+                return RpcResponse::err(id, ERR_INVALID_PARAMS, "missing subscription_id");
+            };
+            let mut subs = subscriptions.lock().unwrap();
+            let existed = subs.remove(sub_id).is_some();
+            if !existed {
+                return RpcResponse::err(id, ERR_NOT_FOUND, format!("unknown subscription: {sub_id}"));
+            }
+            RpcResponse::ok(id, json!({ "subscription_id": sub_id, "unsubscribed": true }))
         }
         "run.cancel" => {
             let Some(run_id) = req.params.get("run_id").and_then(Value::as_str) else {
@@ -195,5 +209,215 @@ pub fn dispatch(
             }
         }
         other => RpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not implemented yet: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use workbench_store::open_in_memory;
+    use workbench_store::rusqlite::Connection;
+    use workbench_core::{RpcRequest, RpcResponse, ERR_INVALID_PARAMS, ERR_NOT_FOUND};
+
+    fn make_conn() -> Connection {
+        let conn = open_in_memory().expect("open in-memory db");
+        workbench_store::run_migrations(&conn).expect("run migrations");
+        conn
+    }
+
+    fn insert_event(conn: &mut Connection, seq: i64, run_id: Option<&str>, method: &str, kind: &str, summary: &str) {
+        let run_id_json = run_id.map(|s| format!("\"{s}\"")).unwrap_or("NULL".to_string());
+        let payload = json!({}).to_string();
+        let created_at = format!("2026-12-31T{:02}:00:00Z", (seq % 24) as u8);
+        conn.execute(
+            &format!(
+                "INSERT INTO events (seq, run_id, event_method, kind, summary, payload_json, created_at)
+                 VALUES ({seq}, {run_id_json}, '{method}', '{kind}', '{summary}', '{payload}', '{created_at}')"
+            ),
+            [],
+        ).unwrap();
+    }
+
+    fn make_req(method: &str, params: serde_json::Value) -> RpcRequest {
+        RpcRequest { jsonrpc: "2.0".to_string(), id: json!(1), method: method.to_string(), params }
+    }
+
+    fn dispatch_with_subs(
+        conn: &mut Connection,
+        req: &RpcRequest,
+        subs: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (i64, Option<String>)>>>,
+    ) -> (RpcResponse, Vec<String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let resp = dispatch(conn, req, std::process::id(), "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", subs, &tx);
+        let mut notifs = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            notifs.push(line);
+        }
+        (resp, notifs)
+    }
+
+    #[test]
+    fn subscribe_returns_subscription_id_and_latest_seq() {
+        let mut conn = make_conn();
+        insert_event(&mut conn, 1, None, "run.started", "info", "run started");
+        insert_event(&mut conn, 2, None, "run.completed", "info", "run completed");
+
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let req = make_req("event.subscribe", json!({ "after_seq": 0 }));
+        let (resp, notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.result.is_some());
+        let result = resp.result.unwrap();
+        assert!(result.get("subscription_id").is_some());
+        assert_eq!(result["latest_seq"], 2);
+        // Should replay both events
+        assert_eq!(notifs.len(), 2);
+    }
+
+    #[test]
+    fn subscribe_replays_events_after_after_seq() {
+        let mut conn = make_conn();
+        insert_event(&mut conn, 1, None, "run.started", "info", "run started");
+        insert_event(&mut conn, 2, None, "run.running", "info", "run running");
+        insert_event(&mut conn, 3, None, "run.completed", "info", "run completed");
+
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let req = make_req("event.subscribe", json!({ "after_seq": 1 }));
+        let (resp, notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.result.is_some());
+        // Should replay events with seq > 1 (i.e., 2 and 3)
+        assert_eq!(notifs.len(), 2);
+    }
+
+    #[test]
+    fn subscribe_applies_run_id_filter_to_replay() {
+        let mut conn = make_conn();
+        // Insert full FK chain: project -> workspace -> task -> run
+        let ts = "2026-12-31T00:00:00Z";
+        conn.execute(
+            "INSERT INTO projects (id, display_name, root_path, default_branch, engine_kind, created_at, updated_at)
+             VALUES ('p1', 'Test', '/tmp/test', 'main', 'generic', ?1, ?1)",
+            [ts],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (id, project_id, branch_name, worktree_path, engine_profile, created_at, updated_at)
+             VALUES ('w1', 'p1', 'wb/test', '/tmp/wt/test', 'generic', ?1, ?1)",
+            [ts],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, project_id, workspace_id, title, prompt, base_branch, engine_profile, created_at, updated_at)
+             VALUES ('t1', 'p1', 'w1', 'Test Task', 'Do work', 'main', 'generic', ?1, ?1)",
+            [ts],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO runs (id, task_id, workspace_id, adapter_id, adapter_tier, state, created_at, updated_at)
+             VALUES ('run-a', 't1', 'w1', 'fake', 'fake', 'done', ?1, ?1)",
+            [ts],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO runs (id, task_id, workspace_id, adapter_id, adapter_tier, state, created_at, updated_at)
+             VALUES ('run-b', 't1', 'w1', 'fake', 'fake', 'done', ?1, ?1)",
+            [ts],
+        ).unwrap();
+        insert_event(&mut conn, 1, Some("run-a"), "run.started", "info", "run a started");
+        insert_event(&mut conn, 2, Some("run-b"), "run.started", "info", "run b started");
+        insert_event(&mut conn, 3, Some("run-a"), "run.completed", "info", "run a completed");
+
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let req = make_req("event.subscribe", json!({ "after_seq": 0, "run_id": "run-a" }));
+        let (resp, notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.result.is_some());
+        // Should only replay events for run-a (seq 1 and 3)
+        assert_eq!(notifs.len(), 2);
+        for line in &notifs {
+            let notif: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(notif["params"]["event"]["run_id"], "run-a");
+        }
+    }
+
+    #[test]
+    fn subscribe_advances_cursor_after_replay() {
+        let mut conn = make_conn();
+        insert_event(&mut conn, 1, None, "run.started", "info", "run started");
+        insert_event(&mut conn, 2, None, "run.running", "info", "run running");
+        insert_event(&mut conn, 3, None, "run.completed", "info", "run completed");
+
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let req = make_req("event.subscribe", json!({ "after_seq": 0 }));
+        let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.result.is_some());
+        let sub_id = resp.result.unwrap()["subscription_id"].as_str().unwrap().to_string();
+
+        // Check cursor was advanced to max replayed seq (3)
+        let subs_locked = subs.lock().unwrap();
+        let (cursor, _filter) = subs_locked.get(&sub_id).unwrap();
+        assert_eq!(*cursor, 3);
+    }
+
+    #[test]
+    fn unsubscribe_removes_subscription_and_returns_ok() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+
+        // First subscribe
+        let req = make_req("event.subscribe", json!({ "after_seq": 0 }));
+        let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+        let sub_id = resp.result.unwrap()["subscription_id"].as_str().unwrap().to_string();
+
+        // Then unsubscribe
+        let req = make_req("event.unsubscribe", json!({ "subscription_id": sub_id }));
+        let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.result.is_some());
+        let result = resp.result.unwrap();
+        assert_eq!(result["subscription_id"], sub_id);
+        assert_eq!(result["unsubscribed"], true);
+
+        // Subscription should be gone
+        let subs_locked = subs.lock().unwrap();
+        assert!(!subs_locked.contains_key(&sub_id));
+    }
+
+    #[test]
+    fn unsubscribe_unknown_id_returns_not_found() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+
+        let req = make_req("event.unsubscribe", json!({ "subscription_id": "unknown-id" }));
+        let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.error.is_some());
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, ERR_NOT_FOUND);
+    }
+
+    #[test]
+    fn subscribe_negative_after_seq_returns_invalid_params() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+
+        let req = make_req("event.subscribe", json!({ "after_seq": -1 }));
+        let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.error.is_some());
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, ERR_INVALID_PARAMS);
+    }
+
+    #[test]
+    fn unsubscribe_missing_subscription_id_returns_invalid_params() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+
+        let req = make_req("event.unsubscribe", json!({}));
+        let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.error.is_some());
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, ERR_INVALID_PARAMS);
     }
 }
