@@ -4,6 +4,68 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
+/// Splits a command line into program and arguments, respecting quotes and escapes.
+/// This avoids shell interpolation and prevents command injection.
+fn split_command_line(line: &str) -> Result<(String, Vec<String>), WorktreeError> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' if !in_double_quote => {
+                in_single_quote = !in_single_quote;
+            }
+            '"' if !in_single_quote => {
+                in_double_quote = !in_double_quote;
+            }
+            '\\' if in_double_quote => {
+                // Handle escaped characters inside double quotes
+                if let Some(&next_c) = chars.peek() {
+                    if matches!(next_c, '"' | '\\' | '$' | '`') {
+                        current.push(chars.next().unwrap());
+                    } else {
+                        current.push(c);
+                    }
+                } else {
+                    current.push(c);
+                }
+            }
+            ' ' | '\t' | '\n' if !in_single_quote && !in_double_quote => {
+                if !current.is_empty() {
+                    args.push(std::mem::take(&mut current));
+                }
+            }
+            _ => {
+                current.push(c);
+            }
+        }
+    }
+
+    if in_single_quote || in_double_quote {
+        return Err(WorktreeError::SetupFailed {
+            code: None,
+            stderr: "unclosed quote in command line".to_string(),
+        });
+    }
+
+    if !current.is_empty() {
+        args.push(current);
+    }
+
+    if args.is_empty() {
+        return Err(WorktreeError::SetupFailed {
+            code: None,
+            stderr: "empty command line".to_string(),
+        });
+    }
+
+    let program = args.remove(0);
+    Ok((program, args))
+}
+
 #[derive(Debug, Error)]
 pub enum WorktreeError {
     #[error("git command failed ({command}): {stderr}")]
@@ -70,15 +132,13 @@ impl WorktreeManager {
     }
 
     /// Executes an optional setup command strictly with `cwd = worktree_path`.
+    /// The command is parsed into program + arguments without shell interpolation
+    /// to prevent command injection vulnerabilities.
     pub fn run_setup(&self, worktree_path: &Path, command_line: &str) -> Result<(), WorktreeError> {
-        #[cfg(windows)]
-        let output = Command::new("cmd")
-            .args(["/C", command_line])
-            .current_dir(worktree_path)
-            .output()?;
-        #[cfg(not(windows))]
-        let output = Command::new("sh")
-            .args(["-c", command_line])
+        let (program, args) = split_command_line(command_line)?;
+
+        let output = Command::new(&program)
+            .args(&args)
             .current_dir(worktree_path)
             .output()?;
 
@@ -138,6 +198,53 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn split_command_line_simple() {
+        let (prog, args) = split_command_line("echo hello world").unwrap();
+        assert_eq!(prog, "echo");
+        assert_eq!(args, vec!["hello", "world"]);
+    }
+
+    #[test]
+    fn split_command_line_single_quotes() {
+        let (prog, args) = split_command_line(r#"echo 'hello world'"#).unwrap();
+        assert_eq!(prog, "echo");
+        assert_eq!(args, vec!["hello world"]);
+    }
+
+    #[test]
+    fn split_command_line_double_quotes() {
+        let (prog, args) = split_command_line(r#"echo "hello world""#).unwrap();
+        assert_eq!(prog, "echo");
+        assert_eq!(args, vec!["hello world"]);
+    }
+
+    #[test]
+    fn split_command_line_escaped_quotes() {
+        let (prog, args) = split_command_line(r#"echo "hello \"world\"""#).unwrap();
+        assert_eq!(prog, "echo");
+        assert_eq!(args, vec!["hello \"world\""]);
+    }
+
+    #[test]
+    fn split_command_line_with_args() {
+        let (prog, args) = split_command_line("cargo build --release --bin myapp").unwrap();
+        assert_eq!(prog, "cargo");
+        assert_eq!(args, vec!["build", "--release", "--bin", "myapp"]);
+    }
+
+    #[test]
+    fn split_command_line_empty_fails() {
+        let err = split_command_line("").unwrap_err();
+        assert!(matches!(err, WorktreeError::SetupFailed { .. }));
+    }
+
+    #[test]
+    fn split_command_line_unclosed_quote_fails() {
+        let err = split_command_line(r#"echo "hello"#).unwrap_err();
+        assert!(matches!(err, WorktreeError::SetupFailed { .. }));
+    }
+
+    #[test]
     fn full_worktree_lifecycle_refuses_dirty_then_forces() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -158,7 +265,10 @@ mod tests {
 
         let commit = mgr.create(&repo, &wt, "wb/t1", "main").unwrap();
         assert!(!commit.is_empty());
-        mgr.run_setup(&wt, "echo ok > .marker").unwrap();
+        // Use a simple command without shell redirection
+        mgr.run_setup(&wt, "echo ok").unwrap();
+        // Create a file to make the worktree dirty (since we can't use shell redirection anymore)
+        fs::write(wt.join(".marker"), "ok").unwrap();
         assert!(mgr.is_dirty(&wt).unwrap());
         assert!(!mgr.is_dirty(&repo).unwrap());
 

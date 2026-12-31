@@ -34,7 +34,7 @@ pub fn insert_project(conn: &Connection, p: &Project) -> Result<()> {
 pub fn insert_workspace(conn: &Connection, w: &Workspace) -> Result<()> {
     conn.execute(
         "INSERT INTO workspaces (id, project_id, branch_name, worktree_path, base_commit, engine_profile, cache_mode, status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'isolated', 'ready', ?7, ?8)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             w.id,
             w.project_id,
@@ -42,6 +42,8 @@ pub fn insert_workspace(conn: &Connection, w: &Workspace) -> Result<()> {
             w.worktree_path,
             w.base_commit,
             w.engine_profile.as_str(),
+            w.cache_mode.as_str(),
+            w.status.as_str(),
             w.created_at,
             w.updated_at
         ],
@@ -191,7 +193,65 @@ pub fn events_after_seq(conn: &Connection, after_seq: i64, limit: i64) -> Result
 }
 
 /// Reconciles all non-terminal runs to `failed` with reason `daemon_crash_reconciled`.
+/// Performs all updates in a single atomic transaction.
 pub fn reconcile_orphaned_runs(
+    conn: &mut Connection,
+    now_iso: &str,
+) -> std::result::Result<Vec<String>, StoreError> {
+    let tx = conn.transaction()?;
+
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM runs WHERE state IN ('queued', 'running', 'waiting_input', 'needs_approval')",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>>>()?
+    };
+
+    for id in &ids {
+        // Perform the transition within the same transaction
+        let current_raw: String = tx
+            .query_row("SELECT state FROM runs WHERE id = ?1", [id], |row| row.get(0))
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(id.to_string()),
+                other => StoreError::Sql(other),
+            })?;
+
+        let from = parse_state(&current_raw);
+        from.transition(RunState::Failed)?;
+
+        let finished_at = Some(now_iso);
+
+        tx.execute(
+            "UPDATE runs
+             SET state = ?1, state_reason = ?2, finished_at = COALESCE(?3, finished_at), updated_at = ?4
+             WHERE id = ?5",
+            params![RunState::Failed.as_str(), "daemon_crash_reconciled", finished_at, now_iso, id],
+        )?;
+
+        let payload = format!(
+            "{{\"run_id\":\"{}\",\"from_state\":\"{}\",\"to_state\":\"{}\",\"reason\":\"{}\",\"trigger\":\"{}\"}}",
+            id,
+            from.as_str(),
+            RunState::Failed.as_str(),
+            "daemon_crash_reconciled",
+            "daemon.startup_reconcile"
+        );
+        let summary = format!("{} -> {} ({})", from.as_str(), RunState::Failed.as_str(), "daemon_crash_reconciled");
+        tx.execute(
+            "INSERT INTO events (run_id, event_method, kind, summary, payload_json, created_at)
+             VALUES (?1, 'run.state_changed', 'state', ?2, ?3, ?4)",
+            params![id, summary, payload, now_iso],
+        )?;
+    }
+
+    tx.commit()?;
+    Ok(ids)
+}
+
+/// On graceful shutdown, mark all non-terminal runs as `cancelled` (not `failed`)
+/// so the audit trail records an intentional stop rather than a crash.
+pub fn cancel_active_runs_on_shutdown(
     conn: &mut Connection,
     now_iso: &str,
 ) -> std::result::Result<Vec<String>, StoreError> {
@@ -207,9 +267,9 @@ pub fn reconcile_orphaned_runs(
         transition_run_atomic(
             conn,
             id,
-            RunState::Failed,
-            "daemon_crash_reconciled",
-            "daemon.startup_reconcile",
+            RunState::Cancelled,
+            "daemon_shutdown",
+            "daemon.signal_handler",
             now_iso,
         )?;
     }

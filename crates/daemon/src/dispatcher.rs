@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use uuid::Uuid;
 use workbench_core::{
     RpcRequest, RpcResponse, RunState, ERR_INVALID_PARAMS, ERR_INVALID_TRANSITION,
     ERR_METHOD_NOT_FOUND, ERR_NOT_FOUND, PROTOCOL_VERSION,
@@ -54,6 +55,9 @@ pub fn dispatch(
                 .get("after_seq")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
+            if after_seq < 0 {
+                return RpcResponse::err(id, ERR_INVALID_PARAMS, "after_seq must be non-negative");
+            }
             let limit = req
                 .params
                 .get("limit")
@@ -67,6 +71,27 @@ pub fn dispatch(
                 }
                 Err(e) => RpcResponse::err(id, -32603, e.to_string()),
             }
+        }
+        "event.subscribe" => {
+            let after_seq = req
+                .params
+                .get("after_seq")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if after_seq < 0 {
+                return RpcResponse::err(id, ERR_INVALID_PARAMS, "after_seq must be non-negative");
+            }
+            let _run_id = req
+                .params
+                .get("run_id")
+                .and_then(Value::as_str);
+            // Generate a unique subscription ID
+            let subscription_id = Uuid::new_v4().to_string();
+            // Get the latest sequence number from the events table
+            let latest_seq: i64 = conn
+                .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
+                .unwrap_or(0);
+            RpcResponse::ok(id, json!({ "subscription_id": subscription_id, "latest_seq": latest_seq }))
         }
         "run.cancel" => {
             let Some(run_id) = req.params.get("run_id").and_then(Value::as_str) else {
@@ -108,6 +133,17 @@ pub fn dispatch(
             Ok(notifications) => RpcResponse::ok(id, json!({ "notifications": notifications })),
             Err(e) => RpcResponse::err(id, -32603, e.to_string()),
         },
+        "daemon.shutdown" => {
+            // Intentional stop: cancel all active runs so a restart does not
+            // reconcile them as crash-orphaned (mirrors the SIGINT/SIGTERM path).
+            match repo::cancel_active_runs_on_shutdown(conn, now_iso) {
+                Ok(cancelled) => RpcResponse::ok(
+                    id,
+                    json!({ "cancelled_runs": cancelled, "shutting_down": true }),
+                ),
+                Err(e) => RpcResponse::err(id, -32603, e.to_string()),
+            }
+        }
         other => RpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not implemented yet: {other}")),
     }
 }
