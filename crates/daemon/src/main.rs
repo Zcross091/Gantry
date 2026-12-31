@@ -18,8 +18,8 @@ fn main() -> io::Result<()> {
         None => open_in_memory().expect("open in-memory sqlite db"),
     };
 
-    let now_iso = "2026-12-28T23:30:00Z";
-    let reconciled = repo::reconcile_orphaned_runs(&mut conn, now_iso).unwrap_or_default();
+    let started_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let reconciled = repo::reconcile_orphaned_runs(&mut conn, &started_at).unwrap_or_default();
     if !reconciled.is_empty() {
         eprintln!("reconciled {} orphaned run(s) to failed", reconciled.len());
     }
@@ -35,7 +35,12 @@ fn main() -> io::Result<()> {
             continue;
         }
         let resp = match serde_json::from_str::<RpcRequest>(&raw) {
-            Ok(req) => dispatcher::dispatch(&mut conn, &req, pid, now_iso, now_iso),
+            Ok(req) => {
+                // `now_iso` is recomputed per request so state transitions and audit
+                // events carry the real wall-clock time, not the process start time.
+                let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                dispatcher::dispatch(&mut conn, &req, pid, &started_at, &now_iso)
+            }
             Err(err) => RpcResponse::err(
                 serde_json::Value::Null,
                 ERR_PARSE,
