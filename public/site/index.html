@@ -1,0 +1,642 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <title>Gantry — Orchestrate AI game development across Godot, Unreal &amp; Android, in parallel</title>
+  <meta name="description" content="Gantry runs many AI coding agents in parallel, each in its own isolated git worktree, across Godot, Unreal, and Android Studio — one background Rust daemon, one model router, zero secrets in your logs. Free & open source." />
+  <meta name="keywords" content="AI coding agents, git worktrees, parallel agents, Godot, Unreal Engine, Android Studio, Tauri 2, Rust, ACP, Agent Client Protocol, xterm.js, game development, orchestrator" />
+  <meta name="robots" content="index, follow" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Gantry" />
+  <meta property="og:title" content="Gantry — Parallel AI game development, across every engine" />
+  <meta property="og:description" content="Run many AI coding agents in isolated git worktrees across Godot, Unreal, and Android Studio. One daemon, one router, zero secrets in your logs." />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Gantry — Parallel AI game development, across every engine" />
+  <meta name="twitter:description" content="Run many AI coding agents in isolated git worktrees across Godot, Unreal, and Android Studio. One daemon, one router, zero secrets in your logs." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=JetBrains+Mono:wght@400;500;700&family=Public+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <style>
+    /* ============================================================
+       GANTRY — BLOOD / LIGHT DESIGN SYSTEM
+       Dark "blood" sections (near-black w/ deep crimson) alternate
+       with stark "light" bone-white sections. The signature move
+       is the two-tone hero word: half bone-white, half blood-red,
+       split by a thin vertical rule.
+       ============================================================ */
+    :root {
+      --blood: #C1121F;
+      --blood-deep: #7A0C15;
+      --blood-glow: #ff2d3f;
+      --ink: #070506;          /* darkest surface */
+      --ink-2: #0E0809;        /* raised surface */
+      --ink-3: #1A0C0E;        /* card on dark */
+      --bone: #F5EFE6;         /* light-section bg */
+      --bone-2: #EDE4D6;       /* light card */
+      --bone-ink: #17110F;     /* text on light */
+      --ash: #B4A9A0;          /* muted text on dark */
+      --line: rgba(245,239,230,0.14); /* hairline on dark */
+      --line-ink: rgba(23,17,15,0.16); /* hairline on light */
+      --mono: "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+      --disp: "Anton", "Arial Narrow", sans-serif;
+      --body: "Public Sans", system-ui, -apple-system, sans-serif;
+      --maxw: 1180px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+    }
+    body {
+      margin: 0;
+      font-family: var(--body);
+      background: var(--ink);
+      color: var(--bone);
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+      line-height: 1.6;
+    }
+    img { max-width: 100%; display: block; }
+    a { color: inherit; }
+
+    .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: var(--blood);
+      font-weight: 500;
+    }
+    .eyebrow.on-light { color: var(--blood-deep); }
+    h1, h2, h3 { font-family: var(--disp); font-weight: 400; letter-spacing: 0.01em; line-height: 0.98; margin: 0; }
+    .mono { font-family: var(--mono); }
+
+    /* ---------- Top nav ---------- */
+    .nav {
+      position: sticky; top: 0; z-index: 50;
+      backdrop-filter: blur(10px);
+      background: rgba(7,5,6,0.72);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-family: var(--disp); font-size: 1.35rem; letter-spacing: 0.06em; }
+    .brand svg { width: 26px; height: 26px; }
+    .nav-links { display: flex; align-items: center; gap: 28px; font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.05em; }
+    .nav-links a { text-decoration: none; color: var(--ash); padding: 6px 0; border-bottom: 1px solid transparent; transition: color .18s, border-color .18s; }
+    .nav-links a:hover { color: var(--bone); border-color: var(--blood); }
+    .nav-links a:focus-visible { outline: 2px solid var(--blood-glow); outline-offset: 4px; color: var(--bone); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 9px;
+      font-family: var(--mono); font-weight: 700; font-size: 0.82rem;
+      letter-spacing: 0.04em; text-transform: uppercase; text-decoration: none;
+      padding: 12px 20px; border: 1px solid var(--blood); border-radius: 3px;
+      background: var(--blood); color: var(--bone); cursor: pointer;
+      transition: transform .16s, box-shadow .2s, background .2s;
+      min-height: 44px;
+    }
+    .btn:hover { transform: translateY(-1px); box-shadow: 0 6px 24px rgba(193,18,31,0.45); background: #d81a2e; }
+    .btn:active { transform: translateY(0); }
+    .btn:focus-visible { outline: 2px solid var(--bone); outline-offset: 3px; }
+    .btn--ghost { background: transparent; color: var(--bone); }
+    .btn--ghost:hover { background: rgba(193,18,31,0.14); box-shadow: none; }
+    .btn--light { background: var(--bone-ink); color: var(--bone); border-color: var(--bone-ink); }
+    .btn--light:hover { background: #000; box-shadow: 0 6px 24px rgba(0,0,0,0.4); }
+    .btn--sm { padding: 8px 14px; font-size: 0.72rem; }
+
+    /* ---------- Hero (blood) ---------- */
+    .hero { position: relative; padding: 108px 0 96px; overflow: hidden; }
+    .hero::before {
+      /* blood drip glow */
+      content: ""; position: absolute; inset: 0; z-index: 0;
+      background:
+        radial-gradient(60% 55% at 78% 8%, rgba(193,18,31,0.42) 0%, transparent 60%),
+        radial-gradient(40% 40% at 10% 90%, rgba(122,12,21,0.5) 0%, transparent 70%);
+      pointer-events: none;
+    }
+    .hero .wrap { position: relative; z-index: 1; }
+    .hero-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 48px; align-items: center; }
+    .hero h1 {
+      font-size: clamp(3.2rem, 9vw, 7rem);
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+    /* signature two-tone split word */
+    .split-word { position: display; display: inline-flex; gap: 0; position: relative; }
+    .split-word .a { color: var(--bone); }
+    .split-word .b { color: var(--blood-glow); text-shadow: 0 0 34px rgba(255,45,63,0.55); }
+    .split-word::after {
+      content: ""; position: absolute; top: 8%; bottom: 12%;
+      left: 50%; width: 2px; background: linear-gradient(var(--bone), transparent);
+      opacity: .5; transform: translateX(-1px);
+    }
+    .hero p.lede { font-size: clamp(1.02rem, 1.6vw, 1.28rem); color: var(--ash); max-width: 34ch; margin: 22px 0 34px; }
+    .hero p.lede strong { color: var(--bone); font-weight: 600; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    .cta-note { font-family: var(--mono); font-size: 0.72rem; color: var(--ash); }
+    .cta-note a { color: var(--blood-glow); text-decoration: none; }
+
+    /* Hero terminal card */
+    .term {
+      background: var(--ink-3);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 30px 60px rgba(0,0,0,0.5);
+    }
+    .term-bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: rgba(0,0,0,0.35); border-bottom: 1px solid var(--line); }
+    .term-bar i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+    .term-bar i:nth-child(1){ background:#ff5f57; } .term-bar i:nth-child(2){ background:#febc2e; } .term-bar i:nth-child(3){ background:#28c840; }
+    .term-bar span { font-family: var(--mono); font-size: .68rem; color: var(--ash); margin-left: 8px; }
+    .term-body { padding: 18px 20px; font-family: var(--mono); font-size: 0.82rem; line-height: 1.85; min-height: 300px; }
+    .term-body .ln { white-space: pre-wrap; word-break: break-word; }
+    .c-blood { color: var(--blood-glow); } .c-bone { color: var(--bone); } .c-ash { color: var(--ash); }
+    .c-green { color: #4fd17f; } .c-amber { color: #f4b740; }
+    .cursor { display: inline-block; width: 8px; height: 15px; background: var(--blood-glow); vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+
+    /* ---------- Section scaffolding ---------- */
+    section { padding: 96px 0; position: relative; }
+    .sec-head { max-width: 60ch; margin-bottom: 48px; }
+    .sec-head h2 { font-size: clamp(2rem, 5vw, 3.4rem); text-transform: uppercase; margin: 10px 0 14px; }
+    .sec-head p { color: var(--ash); font-size: 1.05rem; }
+    .light { background: var(--bone); color: var(--bone-ink); }
+    .light p, .light .sec-head p { color: #4a4038; }
+    .light h2, .light h3 { color: var(--bone-ink); }
+
+    /* ---------- How it works (blood) ---------- */
+    .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; counter-reset: step; }
+    .step {
+      background: var(--ink-2); border: 1px solid var(--line); border-radius: 8px; padding: 26px 22px;
+      position: relative; overflow: hidden;
+    }
+    .step::before { counter-increment: step; content: "0" counter(step); position: absolute; top: 14px; right: 16px; font-family: var(--disp); font-size: 2.6rem; color: rgba(193,18,31,0.28); }
+    .step h3 { font-size: 1.3rem; text-transform: none; letter-spacing: 0; font-family: var(--body); font-weight: 700; margin: 0 0 8px; }
+    .step p { color: var(--ash); font-size: 0.92rem; margin: 0; }
+    .step .k { display: inline-block; font-family: var(--mono); font-size: .68rem; letter-spacing: .12em; color: var(--blood-glow); text-transform: uppercase; margin-bottom: 12px; }
+
+    /* ---------- Multi-engine (light) ---------- */
+    .eng-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin-bottom: 56px; }
+    .eng {
+      background: var(--bone-2); border: 1px solid var(--line-ink); border-radius: 10px; padding: 28px 24px;
+      position: relative;
+    }
+    .eng .badge { font-family: var(--mono); font-size: .66rem; letter-spacing: .14em; text-transform: uppercase; color: var(--blood-deep); background: rgba(193,18,31,0.1); border: 1px solid rgba(193,18,31,0.25); padding: 5px 10px; border-radius: 999px; display: inline-block; margin-bottom: 16px; }
+    .eng h3 { font-family: var(--disp); font-size: 1.7rem; letter-spacing: 0.02em; }
+    .eng p { color: #4a4038; font-size: .94rem; margin: 10px 0 0; }
+    .eng .marker { font-family: var(--mono); font-size: .74rem; color: var(--blood-deep); background: rgba(122,12,21,0.07); padding: 6px 10px; border-radius: 5px; display: inline-block; margin-top: 14px; }
+    .eng .marker a { color: var(--blood-deep); }
+
+    .parallel-fig { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 40px; align-items: center; }
+    .parallel-fig .note h3 { font-size: 1.5rem; font-family: var(--body); font-weight: 700; margin-bottom: 12px; }
+    .parallel-fig .note p { color: #4a4038; }
+    .parallel-fig .note ul { list-style: none; padding: 0; margin: 18px 0 0; }
+    .parallel-fig .note li { padding: 9px 0 9px 26px; position: relative; color: #4a4038; font-size: .94rem; border-bottom: 1px dashed var(--line-ink); }
+    .parallel-fig .note li::before { content: "▸"; position: absolute; left: 4px; color: var(--blood); font-weight: 700; }
+    .parallel-fig .note li strong { color: var(--bone-ink); }
+    /* worktree diagram */
+    .diag { background: var(--bone-2); border: 1px solid var(--line-ink); border-radius: 10px; padding: 24px; font-family: var(--mono); }
+    .diag .repo { border: 2px solid var(--blood-deep); border-radius: 7px; padding: 14px 16px; margin-bottom: 6px; }
+    .diag .repo b { font-size: .9rem; } .diag .repo span { color: var(--blood-deep); font-size: .72rem; display: block; margin-top: 4px; }
+    .diag .forks { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; margin-top: 14px; position: relative; }
+    .diag .forks::before { content: ""; position: absolute; top: -14px; left: 16%; right: 16%; height: 2px; background: repeating-linear-gradient(90deg, var(--blood-deep) 0 8px, transparent 8px 14px); }
+    .diag .wt { border: 1px solid var(--line-ink); border-radius: 6px; padding: 12px; font-size: .68rem; line-height: 1.5; background: var(--bone); }
+    .diag .wt b { display: block; color: var(--blood-deep); font-size: .72rem; margin-bottom: 4px; }
+    .diag .wt .st { color: #4a4038; }
+
+    /* ---------- Modules / wiki (blood) ---------- */
+    .mods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .mod {
+      background: var(--ink-2); border: 1px solid var(--line); border-radius: 8px; padding: 22px;
+      display: flex; flex-direction: column; transition: border-color .2s, transform .16s;
+    }
+    .mod:hover { border-color: rgba(193,18,31,0.6); transform: translateY(-2px); }
+    .mod h3 { font-family: var(--mono); font-weight: 700; font-size: .95rem; letter-spacing: .02em; color: var(--bone); }
+    .mod h3 .role { display: block; font-family: var(--body); font-weight: 400; font-size: .74rem; color: var(--blood-glow); letter-spacing: .04em; margin-top: 4px; text-transform: none; }
+    .mod p { color: var(--ash); font-size: .86rem; margin: 12px 0 14px; flex: 1; }
+    .mod .ref { display: flex; gap: 8px; flex-wrap: wrap; }
+    .mod .ref a {
+      font-family: var(--mono); font-size: .68rem; letter-spacing: .02em; color: var(--bone);
+      border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; text-decoration: none;
+      transition: all .16s;
+    }
+    .mod .ref a:hover { border-color: var(--blood); background: rgba(193,18,31,0.14); }
+    .mod .ref a:focus-visible { outline: 2px solid var(--blood-glow); outline-offset: 2px; }
+    .mod .ref .tag { color: var(--blood-glow); border-color: rgba(193,18,31,0.4); }
+
+    /* ---------- Download (light) ---------- */
+    .dl { text-align: center; }
+    .dl h2 { font-size: clamp(2.2rem, 6vw, 4rem); }
+    .dl .sub { color: #4a4038; max-width: 46ch; margin: 16px auto 0; font-size: 1.05rem; }
+    .dl .row { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; margin-top: 38px; }
+    .dl .codebox {
+      margin: 34px auto 0; max-width: 520px; background: var(--bone-2); border: 1px solid var(--line-ink);
+      border-radius: 8px; padding: 16px 20px; font-family: var(--mono); font-size: .82rem; color: var(--bone-ink);
+      text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .dl .codebox .copy { font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; color: var(--blood-deep); border: 1px solid rgba(193,18,31,.35); border-radius: 4px; padding: 6px 12px; cursor: pointer; background: transparent; font-family: var(--mono); min-height:44px; }
+    .dl .codebox .copy:hover { background: rgba(193,18,31,.08); }
+    .dl .fine { font-family: var(--mono); font-size: .72rem; color: #8a7d72; margin-top: 22px; }
+
+    /* ---------- Footer (blood) ---------- */
+    footer { background: var(--ink); border-top: 1px solid var(--line); padding: 56px 0; }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: 28px; justify-content: space-between; align-items: flex-start; }
+    footer .cols { display: flex; gap: 48px; flex-wrap: wrap; }
+    footer h4 { font-family: var(--mono); font-size: .68rem; letter-spacing: .18em; text-transform: uppercase; color: var(--blood); margin: 0 0 14px; }
+    footer ul { list-style: none; padding: 0; margin: 0; }
+    footer li { margin: 8px 0; }
+    footer a { font-size: .86rem; color: var(--ash); text-decoration: none; }
+    footer a:hover { color: var(--bone); }
+    footer .brand-line { color: var(--bone); }
+    footer .brand-line small { display: block; color: var(--ash); font-family: var(--mono); font-size: .68rem; margin-top: 10px; max-width: 34ch; }
+
+    /* Scroll reveal — hidden ONLY when JS is present (html.js).
+       No-JS / no-IntersectionObserver / failed-page-render always shows content. */
+    html.js .rv { opacity: 0; transform: translateY(24px); transition: opacity .7s ease, transform .7s ease; }
+    html.js .rv.in { opacity: 1; transform: none; }
+
+    /* ---------- Responsive ---------- */
+    @media (max-width: 900px) {
+      .hero-grid { grid-template-columns: 1fr; gap: 40px; }
+      .steps { grid-template-columns: repeat(2, 1fr); }
+      .eng-grid { grid-template-columns: 1fr; }
+      .parallel-fig { grid-template-columns: 1fr; gap: 30px; }
+      .mods { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 620px) {
+      .nav-links a:not(.btn) { display: none; }
+      .steps { grid-template-columns: 1fr; }
+      .mods { grid-template-columns: 1fr; }
+      section { padding: 72px 0; }
+      .hero { padding: 72px 0 64px; }
+      .diag .forks { grid-template-columns: 1fr; }
+      .diag .forks::before { display: none; }
+      footer .wrap { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ================= NAV ================= -->
+  <header class="nav" aria-label="Primary">
+    <div class="wrap">
+      <a class="brand" href="#top" style="text-decoration:none">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4 3v18M20 3v18M4 6h16M9 3v3M15 3v3M9 6h6" stroke="#F5EFE6" stroke-width="1.6"/>
+          <rect x="10" y="9" width="4" height="3" fill="#C1121F"/>
+          <path d="M12 12v4" stroke="#C1121F" stroke-width="1.4"/>
+          <rect x="8.5" y="16" width="7" height="4" fill="#C1121F"/>
+        </svg>
+        GANTRY
+      </a>
+      <nav class="nav-links" aria-label="Sections">
+        <a href="#how">How it works</a>
+        <a href="#engines">Engines</a>
+        <a href="#modules">Under the hood</a>
+        <a class="btn btn--sm" href="#download">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+
+    <!-- ================= HERO ================= -->
+    <section class="hero" aria-labelledby="hero-h">
+      <div class="wrap hero-grid">
+        <div>
+          <span class="eyebrow rv">Open-source · macOS &amp; Windows · Tauri&nbsp;2</span>
+          <h1 id="hero-h" style="margin-top:18px">
+            <span class="split-word" aria-label="Gantry"><span class="a">GAN</span><span class="b">TRY</span></span>
+          </h1>
+          <p class="lede rv">Run <strong>many AI coding agents at once</strong> — each inside its own isolated git worktree — across <strong>Godot, Unreal, and Android Studio</strong>. One background daemon, one model router, zero secrets in your logs.</p>
+          <div class="cta-row rv">
+            <a class="btn" id="dl-hero" href="https://github.com/Zcross091/Gantry/releases/latest" target="_blank" rel="noopener">
+              ↓ Download for free
+            </a>
+            <a class="btn btn--ghost" href="https://github.com/Zcross091/Gantry" target="_blank" rel="noopener">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.81-.94-.09-.11-.24-.5-.36-.62-.12-.13-2.52-.42-2.52-1.75 0-.42.14-.74.41-1.01-.04-.09-.18-.47.04-.95 0 0 .42-.09 1.36 1.03a4.93 4.93 0 00 2.56.68c.24-.14.46-.42.61-.54-2.21-.1-4.55-1.11-4.55-4.95 0-.85.24-1.63.63-2.29.29-.42.66-.77 1.08-.99-.11-.25-.28-.72-.12-1.33 0 0 .29-.13 1.03.48A3.6 3.6 0 018 4.75c.66 0 1.35.09 2 .27.74-.61 1.03-.48 1.03-.48.16.61-.01 1.08-.12 1.33.42.22.79.57 1.08.99.39.66.63 1.44.63 2.29 0 3.85-2.35 4.85-4.57 4.94.18.31.35.92.35 1.86 0 1.35-.01 2.43-.01 2.76 0 .21.15.46.55.38A8 8 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+              Source
+            </a>
+            <span class="cta-note">MIT · free · <a href="#modules" style="margin-left:4px">what's inside ↓</a></span>
+          </div>
+        </div>
+
+        <div class="term rv" role="img" aria-label="Live Gantry daemon event stream across parallel worktrees">
+          <div class="term-bar"><i></i><i></i><i></i><span>workbench-daemon · event bus</span></div>
+          <div class="term-body" id="term-body" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= HOW IT WORKS (blood) ================= -->
+    <section id="how" aria-labelledby="how-h">
+      <div class="wrap">
+        <div class="sec-head rv">
+          <span class="eyebrow">The shape of it</span>
+          <h2 id="how-h">Four moves, then the work happens by itself</h2>
+          <p>A thin Tauri window is just the surface. Everything that matters runs in a long-lived Rust daemon that survives you closing the app.</p>
+        </div>
+        <div class="steps">
+          <div class="step rv"><span class="k">Register</span><h3>Point it at a repo</h3><p>Gantry detects the engine from marker files — <code class="mono">project.godot</code>, <code class="mono">*.uproject</code>, or Gradle — and registers the project.</p></div>
+          <div class="step rv"><span class="k">Spawn</span><h3>Each task gets a worktree</h3><p>Every task is written into its own isolated <strong>git worktree</strong>. Your main checkout is never touched by an agent.</p></div>
+          <div class="step rv"><span class="k">Route</span><h3>Router picks your keys</h3><p>Model calls go through your paid &amp; free API keys by opaque <code class="mono">key_ref</code>, with automatic failover on 429s and timeouts.</p></div>
+          <div class="step rv"><span class="k">Alert</span><h3>It pings you when stuck</h3><p>The moment an agent needs input or approval, Gantry raises a notification and holds the run in <code class="mono">needs_approval</code>.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= MULTI-ENGINE (light) ================= -->
+    <section id="engines" class="light" aria-labelledby="eng-h">
+      <div class="wrap">
+        <div class="sec-head rv">
+          <span class="eyebrow on-light">Where it shines</span>
+          <h2 id="eng-h">One command, many engines, many game studios at once</h2>
+          <p>Most agent tools babysit a single project in a single checkout. Gantry was built to run a <em>game development studio in parallel</em> — the same task, or three different ones, in three engines, simultaneously.</p>
+        </div>
+
+        <div class="eng-grid">
+          <article class="eng rv">
+            <span class="badge">2D &amp; 3D</span>
+            <h3>Godot</h3>
+            <p>Scenes, GDScript, and C# nodes. Gantry detects the project and keeps the <code class="mono">.godot</code> import cache out of the way so parallel builds don't stomp each other.</p>
+            <span class="marker">detects <a href="https://docs.godotengine.org/en/stable/getting_started/project_setup/overview.html" target="_blank" rel="noopener">project.godot</a></span>
+          </article>
+          <article class="eng rv">
+            <span class="badge">AAA / 3D</span>
+            <h3>Unreal</h3>
+            <p>C++ and Blueprint worktrees, with <code class="mono">DerivedDataCache</code>, <code class="mono">Intermediate</code>, and <code class="mono">Saved</code> treated as per-worktree caches so a fleet of agents never share one DDC lock.</p>
+            <span class="marker">detects <a href="https://docs.unrealengine.com/en-US/Documentation/UnrealEngine/index.html" target="_blank" rel="noopener">*.uproject</a></span>
+          </article>
+          <article class="eng rv">
+            <span class="badge">Mobile</span>
+            <h3>Android Studio</h3>
+            <p>Gradle &amp; Kotlin worktrees where <code class="mono">.gradle</code> and <code class="mono">build/</code> stay isolated per task. Great for shipping the same title to mobile alongside the engine builds.</p>
+            <span class="marker">detects <a href="https://developer.android.com/studio" target="_blank" rel="noopener">settings.gradle.kts</a></span>
+          </article>
+        </div>
+
+        <div class="parallel-fig rv">
+          <div class="note">
+            <h3>How the parallelism actually holds together</h3>
+            <p>One <code class="mono">workbench-daemon</code> is the single writer. It supervises one agent subprocess per active run, and each subprocess is <strong>confined to its own worktree's root</strong> — that's the whole isolation trick, enforced by the OS, not by prompting the model to "be careful".</p>
+            <ul>
+              <li><strong>Isolation by construction.</strong> Agents can only see their worktree. Merging back is a normal, reviewed git operation — never a surprise.</li>
+              <li><strong>Engine-aware caches.</strong> Each engine profile knows which directories are disposable caches, so parallel Godot / Unreal / Android builds don't corrupt each other.</li>
+              <li><strong>A 7-state machine</strong> (<code>queued → running → waiting_input / needs_approval → done / failed / cancelled</code>) tracks every run; every transition is a monotonic event persisted to SQLite.</li>
+              <li><strong>Closed window ≠ dead agents.</strong> The UI is a thin client. Kill the app and the runs keep going; reopen and it replays the missed events.</li>
+            </ul>
+          </div>
+          <div class="diag" role="img" aria-label="One repository forking into three isolated worktrees, one per engine">
+            <div class="repo"><b>your repo / main</b><span>never modified by agents</span></div>
+            <div class="forks">
+              <div class="wt"><b>worktree · Godot</b><span class="st">run_01 · running<br>.godot isolated</span></div>
+              <div class="wt"><b>worktree · Unreal</b><span class="st">run_02 · waiting_input<br>DDC isolated</span></div>
+              <div class="wt"><b>worktree · Android</b><span class="st">run_03 · needs_approval<br>gradle isolated</span></div>
+            </div>
+            <p style="font-family:var(--mono);font-size:.66rem;color:#8a7d72;margin:16px 0 0">3 agents · 3 engines · 1 daemon · 0 conflicts on main</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= MODULES / WIKI (blood) ================= -->
+    <section id="modules" aria-labelledby="mod-h">
+      <div class="wrap">
+        <div class="sec-head rv">
+          <span class="eyebrow">Under the hood</span>
+          <h2 id="mod-h">Real modules, not vibes — and where to read about each</h2>
+          <p>Gantry is a thin composition of well-documented, battle-tested building blocks. Every one has a primary source; the links below take you straight to the detailed documentation.</p>
+        </div>
+        <div class="mods">
+
+          <article class="mod rv">
+            <h3>Tauri 2<span class="role">Native desktop shell</span></h3>
+            <p>A Rust + web-frontend desktop runtime that ships the UI in a tiny native window and lets the frontend call Rust commands — the reason the app is small and the window can close without killing the work.</p>
+            <div class="ref">
+              <a class="tag" href="https://v2.tauri.app/" target="_blank" rel="noopener">tauri.app</a>
+              <a href="https://v2.tauri.app/docs/" target="_blank" rel="noopener">Docs</a>
+              <a href="https://en.wikipedia.org/wiki/Tauri_(web_framework)" target="_blank" rel="noopener">Wikipedia</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>React + TypeScript<span class="role">The UI layer</span></h3>
+            <p>Declarative components for the runs board, approvals inbox, and diff views, with types checked at build time. Vite handles the fast dev server and the production bundle.</p>
+            <div class="ref">
+              <a class="tag" href="https://react.dev/" target="_blank" rel="noopener">react.dev</a>
+              <a href="https://vite.dev/" target="_blank" rel="noopener">Vite</a>
+              <a href="https://www.typescriptlang.org/docs/" target="_blank" rel="noopener">TS docs</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>xterm.js<span class="role">Real terminal panes</span></h3>
+            <p>A full terminal emulator in the browser/WebView. You attach to a run's PTY stream and watch the agent work — keystrokes and resizes flow straight back through the daemon.</p>
+            <div class="ref">
+              <a class="tag" href="https://xtermjs.org/" target="_blank" rel="noopener">xtermjs.org</a>
+              <a href="https://github.com/xtermjs/xterm.js" target="_blank" rel="noopener">GitHub</a>
+              <a href="https://en.wikipedia.org/wiki/Terminal_emulator" target="_blank" rel="noopener">Wikipedia</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>git worktree<span class="role">Isolation primitive</span></h3>
+            <p>A native Git feature that gives each task its own working directory and branch off the same repo — the core of "many agents, one repo, no conflicts".</p>
+            <div class="ref">
+              <a class="tag" href="https://git-scm.com/docs/git-worktree" target="_blank" rel="noopener">git-worktree(1)</a>
+              <a href="https://en.wikipedia.org/wiki/Git_(software)" target="_blank" rel="noopener">Wikipedia</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>Rust · rusqlite<span class="role">State + persistence</span></h3>
+            <p>The daemon and its crates are Rust. State lives in SQLite in WAL mode (via <code class="mono">rusqlite</code>) so a crash mid-run still leaves committed transitions intact and replayable.</p>
+            <div class="ref">
+              <a class="tag" href="https://www.rust-lang.org/learn" target="_blank" rel="noopener">rust-lang</a>
+              <a href="https://crates.io/crates/rusqlite" target="_blank" rel="noopener">rusqlite</a>
+              <a href="https://www.sqlite.org/pragma.html#pragma_journal_mode" target="_blank" rel="noopener">WAL mode</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>JSON-RPC 2.0 / NDJSON<span class="role">Local IPC wire</span></h3>
+            <p>UI ↔ daemon talk over newline-delimited JSON-RPC 2.0 on a Unix socket (macOS) or named pipe (Windows). One object per line, monotonic sequence numbers for clean reconnects.</p>
+            <div class="ref">
+              <a class="tag" href="https://www.jsonrpc.org/specification" target="_blank" rel="noopener">jsonrpc.org</a>
+              <a href="https://en.wikipedia.org/wiki/JSON-RPC" target="_blank" rel="noopener">Wikipedia</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>Agent Client Protocol<span class="role">Talk to any agent</span></h3>
+            <p>ACP (JSON-RPC 2.0 over stdio) is Gantry's preferred way to drive an agent. If a tool can't do ACP, Gantry falls back to its structured CLI, then to a PTY wrapper.</p>
+            <div class="ref">
+              <a class="tag" href="https://agentclientprotocol.com/" target="_blank" rel="noopener">agentclientprotocol.com</a>
+              <a href="https://en.wikipedia.org/wiki/Inter-process_communication" target="_blank" rel="noopener">IPC</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>portable-pty<span class="role">Terminal I/O (Rust)</span></h3>
+            <p>A cross-platform PTY crate that lets the daemon create real pseudo-terminals for agents and stream their output to xterm.js — the last-resort integration tier.</p>
+            <div class="ref">
+              <a class="tag" href="https://crates.io/crates/portable-pty" target="_blank" rel="noopener">crates.io</a>
+              <a href="https://en.wikipedia.org/wiki/Pseudo-terminal" target="_blank" rel="noopener">Pseudo-terminal</a>
+            </div>
+          </article>
+
+          <article class="mod rv">
+            <h3>keyring<span class="role">Secrets stay put</span></h3>
+            <p>API keys live in the OS keychain — macOS Keychain, Windows Credential Manager. Everything else only ever sees an opaque handle like <code class="mono">KEY_REF_1</code>, so no secret ever lands in a file, log, or IPC message.</p>
+            <div class="ref">
+              <a class="tag" href="https://crates.io/crates/keyring" target="_blank" rel="noopener">keyring</a>
+              <a href="https://en.wikipedia.org/wiki/Credential_Manager" target="_blank" rel="noopener">Win CredMgr</a>
+              <a href="https://support.apple.com/en-us/108462" target="_blank" rel="noopener">Keychain</a>
+            </div>
+          </article>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DOWNLOAD (light) ================= -->
+    <section id="download" class="light dl" aria-labelledby="dl-h">
+      <div class="wrap rv">
+        <span class="eyebrow on-light">Get Gantry</span>
+        <h2 id="dl-h" style="margin-top:14px">Run your first fleet today</h2>
+        <p class="sub">Installers for macOS and Windows are built on every release. The download button jumps to the <strong>latest release</strong> automatically.</p>
+        <div class="row">
+          <a class="btn btn--light" id="dl-main" href="https://github.com/Zcross091/Gantry/releases/latest" target="_blank" rel="noopener">
+            ↓ Download Gantry
+          </a>
+          <a class="btn btn--ghost" style="color:var(--bone-ink);border-color:var(--bone-ink)" href="https://github.com/Zcross091/Gantry" target="_blank" rel="noopener">Star on GitHub</a>
+        </div>
+        <div class="codebox">
+          <code>git clone https://github.com/Zcross091/Gantry &amp;&amp; cd Gantry &amp;&amp; cargo test --workspace</code>
+          <button class="copy" id="copyBtn" type="button">Copy</button>
+        </div>
+        <p class="fine">Free &amp; open source under the MIT License · no telemetry · no account needed</p>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ================= FOOTER (blood) ================= -->
+  <footer aria-label="Site footer">
+    <div class="wrap">
+      <div class="brand-line">
+        <span class="brand" style="font-size:1.3rem">GANTRY</span>
+        <small>Parallel AI game development across Godot, Unreal &amp; Android Studio.</small>
+      </div>
+      <div class="cols">
+        <div>
+          <h4>Product</h4>
+          <ul>
+            <li><a href="#how">How it works</a></li>
+            <li><a href="#engines">Multi-engine orchestration</a></li>
+            <li><a href="#modules">Under the hood</a></li>
+            <li><a id="dl-foot" href="https://github.com/Zcross091/Gantry/releases/latest" target="_blank" rel="noopener">Download</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Project</h4>
+          <ul>
+            <li><a href="https://github.com/Zcross091/Gantry" target="_blank" rel="noopener">GitHub</a></li>
+            <li><a href="https://github.com/Zcross091/Gantry/blob/main/SECURITY.md" target="_blank" rel="noopener">Security policy</a></li>
+            <li><a href="https://github.com/Zcross091/Gantry/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+            <li><a href="https://github.com/Zcross091/Gantry/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    /* ---- Keep the three download buttons pointed at the latest release ---- */
+    (function () {
+      var RELEASES = 'https://github.com/Zcross091/Gantry/releases/latest';
+      document.getElementById('dl-hero').href = RELEASES;
+      document.getElementById('dl-main').href = RELEASES;
+      document.getElementById('dl-foot').href = RELEASES;
+    })();
+
+    /* ---- Live-ish daemon event stream in the hero terminal ---- */
+    (function () {
+      var body = document.getElementById('term-body');
+      var lines = [
+        { c: 'c-ash', t: 'daemon.ping … ok · protocol 1 · pid 48213' },
+        { c: 'c-bone', t: 'project.register → godot-client (Godot)' },
+        { c: 'c-green', t: 'run.start  run_01 → worktree ready · queued' },
+        { c: 'c-green', t: 'run_01  queued → running  (worktree_ready)' },
+        { c: 'c-amber', t: 'router.failover 429 · prof_paid → prof_free' },
+        { c: 'c-bone', t: 'run_02  running → needs_approval (rm cache/)' },
+        { c: 'c-green', t: 'run_01  running → done · +214 −37 · 6 files' },
+        { c: 'c-bone', t: 'notification.created · 1 approval waiting' },
+        { c: 'c-ash', t: 'event.subscribe · after_seq 104 → replay 0…live' },
+        { c: 'c-green', t: 'run_03  running → done · build green · .godot ok' }
+      ];
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduce) {
+        lines.forEach(function (l) {
+          var d = document.createElement('div');
+          d.className = 'ln ' + l.c;
+          d.textContent = l.t;
+          body.appendChild(d);
+        });
+        body.appendChild(cursorEl());
+        return;
+      }
+      var i = 0;
+      function cursorEl() { var s = document.createElement('span'); s.className = 'cursor'; return s; }
+      function tick() {
+        if (i === 0) body.appendChild(cursorEl());
+        if (i < lines.length) {
+          var d = document.createElement('div');
+          d.className = 'ln ' + lines[i].c;
+          d.textContent = lines[i].t;
+          body.insertBefore(d, body.lastElementChild);
+          i++;
+          setTimeout(tick, 950);
+        } else {
+          /* loop with a brief pause */
+          setTimeout(function(){
+            body.innerHTML = '';
+            i = 0; tick();
+          }, 4200);
+        }
+      }
+      tick();
+    })();
+
+    /* ---- Scroll reveal (progressive enhancement: content is visible by default) ---- */
+    (function () {
+      var html = document.documentElement;
+      var els = document.querySelectorAll('.rv');
+      if (!('IntersectionObserver' in window)) return; // .rv stays visible
+      html.classList.add('js'); // now .rv is hidden until .in is added
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } });
+      }, { threshold: 0.12, rootMargin: '0px 0px -8% 0px' });
+      els.forEach(function (e) { io.observe(e); });
+      // Safety net: if the observer ever stalls, reveal everything after 3s.
+      setTimeout(function () { els.forEach(function (e) { e.classList.add('in'); }); }, 3000);
+    })();
+
+    /* ---- Copy button ---- */
+    (function () {
+      var btn = document.getElementById('copyBtn');
+      var cmd = 'git clone https://github.com/Zcross091/Gantry && cd Gantry && cargo test --workspace';
+      btn.addEventListener('click', function () {
+        navigator.clipboard.writeText(cmd).then(function () {
+          btn.textContent = 'Copied';
+          setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
