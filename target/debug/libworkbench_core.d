@@ -1,0 +1,1 @@
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\debug\libworkbench_core.rlib: C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\crates\core\src\lib.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\crates\core\src\protocol.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\crates\core\src\state.rs

@@ -211,7 +211,9 @@ pub fn reconcile_orphaned_runs(
     for id in &ids {
         // Perform the transition within the same transaction
         let current_raw: String = tx
-            .query_row("SELECT state FROM runs WHERE id = ?1", [id], |row| row.get(0))
+            .query_row("SELECT state FROM runs WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(id.to_string()),
                 other => StoreError::Sql(other),
@@ -237,7 +239,12 @@ pub fn reconcile_orphaned_runs(
             "daemon_crash_reconciled",
             "daemon.startup_reconcile"
         );
-        let summary = format!("{} -> {} ({})", from.as_str(), RunState::Failed.as_str(), "daemon_crash_reconciled");
+        let summary = format!(
+            "{} -> {} ({})",
+            from.as_str(),
+            RunState::Failed.as_str(),
+            "daemon_crash_reconciled"
+        );
         tx.execute(
             "INSERT INTO events (run_id, event_method, kind, summary, payload_json, created_at)
              VALUES (?1, 'run.state_changed', 'state', ?2, ?3, ?4)",
@@ -276,7 +283,11 @@ pub fn cancel_active_runs_on_shutdown(
     Ok(ids)
 }
 
-pub fn acknowledge_notification(conn: &Connection, notification_id: &str, now_iso: &str) -> Result<usize> {
+pub fn acknowledge_notification(
+    conn: &Connection,
+    notification_id: &str,
+    now_iso: &str,
+) -> Result<usize> {
     conn.execute(
         "UPDATE notifications SET acknowledged_at = ?1 WHERE id = ?2",
         params![now_iso, notification_id],

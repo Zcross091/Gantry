@@ -1,0 +1,14 @@
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\deps\thiserror-3c6f5a15ecd6793e.d: C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\lib.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\aserror.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\display.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\var.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\private.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\thiserror-c7e0f565a2fc1df6\out/private.rs
+
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\deps\libthiserror-3c6f5a15ecd6793e.rlib: C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\lib.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\aserror.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\display.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\var.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\private.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\thiserror-c7e0f565a2fc1df6\out/private.rs
+
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\deps\libthiserror-3c6f5a15ecd6793e.rmeta: C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\lib.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\aserror.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\display.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\var.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\private.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\thiserror-c7e0f565a2fc1df6\out/private.rs
+
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\lib.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\aserror.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\display.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\var.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\thiserror-2.0.28\src\private.rs:
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\thiserror-c7e0f565a2fc1df6\out/private.rs:
+
+# env-dep:OUT_DIR=C:\\Users\\afaqa\\OneDrive\\Documents\\Development\\Gantry\\Gantry\\target\\release\\build\\thiserror-c7e0f565a2fc1df6\\out

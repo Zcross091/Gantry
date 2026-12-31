@@ -43,7 +43,11 @@ pub fn dispatch(
                 )
                 .unwrap_or(0);
             let queued_runs: i64 = conn
-                .query_row("SELECT COUNT(*) FROM runs WHERE state = 'queued'", [], |r| r.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM runs WHERE state = 'queued'",
+                    [],
+                    |r| r.get(0),
+                )
                 .unwrap_or(0);
             RpcResponse::ok(
                 id,
@@ -103,7 +107,10 @@ pub fn dispatch(
             let replay_events = match repo::events_after_seq(conn, after_seq, 100) {
                 Ok(events) => events,
                 Err(e) => {
-                    eprintln!("Failed to replay events for subscription {}: {}", subscription_id, e);
+                    eprintln!(
+                        "Failed to replay events for subscription {}: {}",
+                        subscription_id, e
+                    );
                     vec![]
                 }
             };
@@ -144,7 +151,10 @@ pub fn dispatch(
                 subs.insert(subscription_id.clone(), (cursor, run_id_filter));
             }
 
-            RpcResponse::ok(id, json!({ "subscription_id": subscription_id, "latest_seq": latest_seq }))
+            RpcResponse::ok(
+                id,
+                json!({ "subscription_id": subscription_id, "latest_seq": latest_seq }),
+            )
         }
         "event.unsubscribe" => {
             let Some(sub_id) = req.params.get("subscription_id").and_then(Value::as_str) else {
@@ -153,9 +163,16 @@ pub fn dispatch(
             let mut subs = subscriptions.lock().unwrap();
             let existed = subs.remove(sub_id).is_some();
             if !existed {
-                return RpcResponse::err(id, ERR_NOT_FOUND, format!("unknown subscription: {sub_id}"));
+                return RpcResponse::err(
+                    id,
+                    ERR_NOT_FOUND,
+                    format!("unknown subscription: {sub_id}"),
+                );
             }
-            RpcResponse::ok(id, json!({ "subscription_id": sub_id, "unsubscribed": true }))
+            RpcResponse::ok(
+                id,
+                json!({ "subscription_id": sub_id, "unsubscribed": true }),
+            )
         }
         "run.cancel" => {
             let Some(run_id) = req.params.get("run_id").and_then(Value::as_str) else {
@@ -174,7 +191,10 @@ pub fn dispatch(
                 "run.cancel",
                 now_iso,
             ) {
-                Ok(seq) => RpcResponse::ok(id, json!({ "run_id": run_id, "state": "cancelled", "seq": seq })),
+                Ok(seq) => RpcResponse::ok(
+                    id,
+                    json!({ "run_id": run_id, "state": "cancelled", "seq": seq }),
+                ),
                 Err(repo::StoreError::NotFound(_)) => {
                     RpcResponse::err(id, ERR_NOT_FOUND, format!("run not found: {run_id}"))
                 }
@@ -208,7 +228,11 @@ pub fn dispatch(
                 Err(e) => RpcResponse::err(id, -32603, e.to_string()),
             }
         }
-        other => RpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not implemented yet: {other}")),
+        other => RpcResponse::err(
+            id,
+            ERR_METHOD_NOT_FOUND,
+            format!("method not implemented yet: {other}"),
+        ),
     }
 }
 
@@ -216,9 +240,9 @@ pub fn dispatch(
 mod tests {
     use super::*;
     use serde_json::json;
+    use workbench_core::{RpcRequest, RpcResponse, ERR_INVALID_PARAMS, ERR_NOT_FOUND};
     use workbench_store::open_in_memory;
     use workbench_store::rusqlite::Connection;
-    use workbench_core::{RpcRequest, RpcResponse, ERR_INVALID_PARAMS, ERR_NOT_FOUND};
 
     fn make_conn() -> Connection {
         let conn = open_in_memory().expect("open in-memory db");
@@ -226,8 +250,17 @@ mod tests {
         conn
     }
 
-    fn insert_event(conn: &mut Connection, seq: i64, run_id: Option<&str>, method: &str, kind: &str, summary: &str) {
-        let run_id_json = run_id.map(|s| format!("\"{s}\"")).unwrap_or("NULL".to_string());
+    fn insert_event(
+        conn: &mut Connection,
+        seq: i64,
+        run_id: Option<&str>,
+        method: &str,
+        kind: &str,
+        summary: &str,
+    ) {
+        let run_id_json = run_id
+            .map(|s| format!("\"{s}\""))
+            .unwrap_or("NULL".to_string());
         let payload = json!({}).to_string();
         let created_at = format!("2026-12-31T{:02}:00:00Z", (seq % 24) as u8);
         conn.execute(
@@ -240,16 +273,31 @@ mod tests {
     }
 
     fn make_req(method: &str, params: serde_json::Value) -> RpcRequest {
-        RpcRequest { jsonrpc: "2.0".to_string(), id: json!(1), method: method.to_string(), params }
+        RpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: json!(1),
+            method: method.to_string(),
+            params,
+        }
     }
 
     fn dispatch_with_subs(
         conn: &mut Connection,
         req: &RpcRequest,
-        subs: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (i64, Option<String>)>>>,
+        subs: &std::sync::Arc<
+            std::sync::Mutex<std::collections::HashMap<String, (i64, Option<String>)>>,
+        >,
     ) -> (RpcResponse, Vec<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let resp = dispatch(conn, req, std::process::id(), "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", subs, &tx);
+        let resp = dispatch(
+            conn,
+            req,
+            std::process::id(),
+            "2026-12-31T00:00:00Z",
+            "2026-12-31T00:00:00Z",
+            subs,
+            &tx,
+        );
         let mut notifs = Vec::new();
         while let Ok(line) = rx.try_recv() {
             notifs.push(line);
@@ -321,12 +369,36 @@ mod tests {
              VALUES ('run-b', 't1', 'w1', 'fake', 'fake', 'done', ?1, ?1)",
             [ts],
         ).unwrap();
-        insert_event(&mut conn, 1, Some("run-a"), "run.started", "info", "run a started");
-        insert_event(&mut conn, 2, Some("run-b"), "run.started", "info", "run b started");
-        insert_event(&mut conn, 3, Some("run-a"), "run.completed", "info", "run a completed");
+        insert_event(
+            &mut conn,
+            1,
+            Some("run-a"),
+            "run.started",
+            "info",
+            "run a started",
+        );
+        insert_event(
+            &mut conn,
+            2,
+            Some("run-b"),
+            "run.started",
+            "info",
+            "run b started",
+        );
+        insert_event(
+            &mut conn,
+            3,
+            Some("run-a"),
+            "run.completed",
+            "info",
+            "run a completed",
+        );
 
         let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-        let req = make_req("event.subscribe", json!({ "after_seq": 0, "run_id": "run-a" }));
+        let req = make_req(
+            "event.subscribe",
+            json!({ "after_seq": 0, "run_id": "run-a" }),
+        );
         let (resp, notifs) = dispatch_with_subs(&mut conn, &req, &subs);
 
         assert!(resp.result.is_some());
@@ -350,7 +422,10 @@ mod tests {
         let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
 
         assert!(resp.result.is_some());
-        let sub_id = resp.result.unwrap()["subscription_id"].as_str().unwrap().to_string();
+        let sub_id = resp.result.unwrap()["subscription_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
         // Check cursor was advanced to max replayed seq (3)
         let subs_locked = subs.lock().unwrap();
@@ -366,7 +441,10 @@ mod tests {
         // First subscribe
         let req = make_req("event.subscribe", json!({ "after_seq": 0 }));
         let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
-        let sub_id = resp.result.unwrap()["subscription_id"].as_str().unwrap().to_string();
+        let sub_id = resp.result.unwrap()["subscription_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
         // Then unsubscribe
         let req = make_req("event.unsubscribe", json!({ "subscription_id": sub_id }));
@@ -387,7 +465,10 @@ mod tests {
         let mut conn = make_conn();
         let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
 
-        let req = make_req("event.unsubscribe", json!({ "subscription_id": "unknown-id" }));
+        let req = make_req(
+            "event.unsubscribe",
+            json!({ "subscription_id": "unknown-id" }),
+        );
         let (resp, _notifs) = dispatch_with_subs(&mut conn, &req, &subs);
 
         assert!(resp.error.is_some());

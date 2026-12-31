@@ -92,7 +92,9 @@ mod tests {
         let conn = open_in_memory().expect("open in-memory db");
         run_migrations(&conn).expect("second migration run should succeed");
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
             .expect("count migrations");
         assert_eq!(count, 2);
     }

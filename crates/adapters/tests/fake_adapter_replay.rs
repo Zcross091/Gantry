@@ -1,11 +1,15 @@
 use std::path::PathBuf;
 use workbench_adapters::fake::FakeAdapter;
-use workbench_adapters::{AdapterEvent, AdapterEventKind, AdapterInput, AgentAdapter, StartRequest};
+use workbench_adapters::{
+    AdapterEvent, AdapterEventKind, AdapterInput, AgentAdapter, StartRequest,
+};
 use workbench_core::RunState;
 
 fn apply_event(state: RunState, event: &AdapterEvent) -> RunState {
     match event.kind {
-        AdapterEventKind::Started => state.transition(RunState::Running).expect("queued -> running"),
+        AdapterEventKind::Started => state
+            .transition(RunState::Running)
+            .expect("queued -> running"),
         AdapterEventKind::InputRequested => state
             .transition(RunState::WaitingInput)
             .expect("running -> waiting_input"),
@@ -14,9 +18,7 @@ fn apply_event(state: RunState, event: &AdapterEvent) -> RunState {
             .expect("running -> needs_approval"),
         AdapterEventKind::Completed => state.transition(RunState::Done).expect("running -> done"),
         AdapterEventKind::Failed => state.transition(RunState::Failed).expect("-> failed"),
-        AdapterEventKind::Cancelled => state
-            .transition(RunState::Cancelled)
-            .expect("-> cancelled"),
+        AdapterEventKind::Cancelled => state.transition(RunState::Cancelled).expect("-> cancelled"),
         AdapterEventKind::OutputDelta
         | AdapterEventKind::Progress
         | AdapterEventKind::ToolCallStarted

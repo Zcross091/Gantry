@@ -61,7 +61,10 @@ mod tests {
 
     #[test]
     fn formats_safe_git_branch_name() {
-        assert_eq!(format_task_branch("Fix Camera Jitter!"), "gantry/fix-camera-jitter");
+        assert_eq!(
+            format_task_branch("Fix Camera Jitter!"),
+            "gantry/fix-camera-jitter"
+        );
         assert_eq!(format_task_branch("   "), "gantry/task");
     }
 }

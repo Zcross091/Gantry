@@ -186,11 +186,7 @@ pub fn backoff_delay_ms(attempt: u32, rule: &RouteRule) -> u64 {
 
 /// Computes and sleeps for the retry delay before attempt `attempt` (0-based),
 /// using `sleep_fn` so tests can observe delays without real waits.
-pub fn sleep_before_retry(
-    attempt: u32,
-    rule: &RouteRule,
-    sleep_fn: &mut impl FnMut(Duration),
-) {
+pub fn sleep_before_retry(attempt: u32, rule: &RouteRule, sleep_fn: &mut impl FnMut(Duration)) {
     sleep_fn(Duration::from_millis(backoff_delay_ms(attempt, rule)));
 }
 

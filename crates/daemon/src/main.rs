@@ -2,11 +2,14 @@ mod dispatcher;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::thread;
 use std::time::Duration;
-use workbench_core::{RpcRequest, RpcResponse, RpcNotification, ERR_PARSE};
-use workbench_store::{open_and_migrate, open_in_memory, repo, models::Event};
+use workbench_core::{RpcNotification, RpcRequest, RpcResponse, ERR_PARSE};
+use workbench_store::{models::Event, open_and_migrate, open_in_memory, repo};
 
 /// Entry point for `workbench-daemon` (Gantry background orchestrator).
 /// Runs startup crash reconciliation immediately after opening SQLite, then serves
@@ -38,15 +41,21 @@ fn main() -> io::Result<()> {
         shutdown_for_handler.store(true, Ordering::SeqCst);
         let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         if let Ok(mut locked_conn) = conn_for_handler.lock() {
-            if let Ok(cancelled) = repo::cancel_active_runs_on_shutdown(&mut locked_conn, &now_iso) {
-                eprintln!("graceful shutdown: cancelled {} active run(s)", cancelled.len());
+            if let Ok(cancelled) = repo::cancel_active_runs_on_shutdown(&mut locked_conn, &now_iso)
+            {
+                eprintln!(
+                    "graceful shutdown: cancelled {} active run(s)",
+                    cancelled.len()
+                );
             }
         }
-    }).expect("Failed to set Ctrl+C handler");
+    })
+    .expect("Failed to set Ctrl+C handler");
 
     // Startup reconciliation of crash-orphaned runs
     let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let reconciled = repo::reconcile_orphaned_runs(&mut conn.lock().unwrap(), &now_iso).unwrap_or_default();
+    let reconciled =
+        repo::reconcile_orphaned_runs(&mut conn.lock().unwrap(), &now_iso).unwrap_or_default();
     if !reconciled.is_empty() {
         eprintln!("reconciled {} orphaned run(s) to failed", reconciled.len());
     }
@@ -78,7 +87,10 @@ fn main() -> io::Result<()> {
             let mut last_known_seq: i64 = 0;
             // Initialize last_known_seq to current max seq
             if let Ok(locked_conn) = conn_poller.lock() {
-                if let Ok(seq) = locked_conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0)) {
+                if let Ok(seq) =
+                    locked_conn
+                        .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
+                {
                     last_known_seq = seq;
                 }
             }
@@ -89,7 +101,8 @@ fn main() -> io::Result<()> {
                 // Check for new events
                 let new_events: Vec<Event> = {
                     if let Ok(locked_conn) = conn_poller.lock() {
-                        repo::events_after_seq(&locked_conn, last_known_seq, 100).unwrap_or_default()
+                        repo::events_after_seq(&locked_conn, last_known_seq, 100)
+                            .unwrap_or_default()
                     } else {
                         continue;
                     }
@@ -179,7 +192,8 @@ fn main() -> io::Result<()> {
                             let mut locked_conn = conn_thread.lock().expect("connection poisoned");
                             // Recompute wall-clock time per request so audit events
                             // reflect when the call actually ran, not process start.
-                            let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                            let now_iso =
+                                chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
                             dispatcher::dispatch(
                                 &mut locked_conn,
                                 &req,
@@ -241,7 +255,10 @@ fn main() -> io::Result<()> {
                 write!(out, "{notif}")?;
                 out.flush()?;
             }
-            (Err(std::sync::mpsc::TryRecvError::Empty), Err(std::sync::mpsc::TryRecvError::Empty)) => {
+            (
+                Err(std::sync::mpsc::TryRecvError::Empty),
+                Err(std::sync::mpsc::TryRecvError::Empty),
+            ) => {
                 // Both empty, check if we should exit
                 if shutdown_requested.load(Ordering::SeqCst) {
                     // Wait a bit for any final messages
@@ -254,7 +271,10 @@ fn main() -> io::Result<()> {
                     thread::sleep(Duration::from_millis(10));
                 }
             }
-            (Err(std::sync::mpsc::TryRecvError::Disconnected), Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+            (
+                Err(std::sync::mpsc::TryRecvError::Disconnected),
+                Err(std::sync::mpsc::TryRecvError::Disconnected),
+            ) => {
                 // Both channels disconnected, we're done
                 break;
             }

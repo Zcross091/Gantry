@@ -135,7 +135,8 @@ impl AgentAdapter for FakeAdapter {
                     kind: AdapterEventKind::Cancelled,
                     summary: "Fake session stopped".to_string(),
                     payload: serde_json::json!({ "reason": "stop_called" }),
-                }).map_err(|_| {
+                })
+                .map_err(|_| {
                     AdapterError::Other("event channel closed: receiver dropped".to_string())
                 })?;
             }

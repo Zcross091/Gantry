@@ -1,0 +1,14 @@
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\deps\serde-5ace13fd96def9e5.d: C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\serde-68d726535803449b\out/private.rs
+
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\deps\libserde-5ace13fd96def9e5.rlib: C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\serde-68d726535803449b\out/private.rs
+
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\deps\libserde-5ace13fd96def9e5.rmeta: C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\serde-68d726535803449b\out/private.rs
+
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs:
+C:\Users\afaqa\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs:
+C:\Users\afaqa\OneDrive\Documents\Development\Gantry\Gantry\target\release\build\serde-68d726535803449b\out/private.rs:
+
+# env-dep:OUT_DIR=C:\\Users\\afaqa\\OneDrive\\Documents\\Development\\Gantry\\Gantry\\target\\release\\build\\serde-68d726535803449b\\out
