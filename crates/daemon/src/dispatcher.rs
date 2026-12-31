@@ -1,7 +1,9 @@
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 use workbench_core::{
-    RpcRequest, RpcResponse, RunState, ERR_INVALID_PARAMS, ERR_INVALID_TRANSITION,
+    RpcNotification, RpcRequest, RpcResponse, RunState, ERR_INVALID_PARAMS, ERR_INVALID_TRANSITION,
     ERR_METHOD_NOT_FOUND, ERR_NOT_FOUND, PROTOCOL_VERSION,
 };
 use workbench_store::repo;
@@ -17,6 +19,8 @@ pub fn dispatch(
     daemon_pid: u32,
     started_at: &str,
     now_iso: &str,
+    subscriptions: &Arc<Mutex<HashMap<String, (std::sync::mpsc::Sender<RpcNotification>, i64, Option<String>)>>>,
+    notif_tx: &std::sync::mpsc::Sender<String>,
 ) -> RpcResponse {
     let id = req.id.clone();
 
@@ -81,16 +85,62 @@ pub fn dispatch(
             if after_seq < 0 {
                 return RpcResponse::err(id, ERR_INVALID_PARAMS, "after_seq must be non-negative");
             }
-            let _run_id = req
+            let run_id_filter = req
                 .params
                 .get("run_id")
-                .and_then(Value::as_str);
+                .and_then(Value::as_str)
+                .map(|s| s.to_string());
+
             // Generate a unique subscription ID
             let subscription_id = Uuid::new_v4().to_string();
+
             // Get the latest sequence number from the events table
             let latest_seq: i64 = conn
                 .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
                 .unwrap_or(0);
+
+            // Create a channel for this subscription to receive notifications
+            let (notif_sender, _notif_receiver) = std::sync::mpsc::channel::<RpcNotification>();
+
+            // Register the subscription
+            {
+                let mut subs = subscriptions.lock().unwrap();
+                subs.insert(subscription_id.clone(), (notif_sender, after_seq, run_id_filter));
+            }
+
+            // Immediately replay any events that occurred after after_seq
+            let replay_events = match repo::events_after_seq(conn, after_seq, 100) {
+                Ok(events) => events,
+                Err(e) => {
+                    eprintln!("Failed to replay events for subscription {}: {}", subscription_id, e);
+                    vec![]
+                }
+            };
+
+            // Send replay events as notifications
+            for event in &replay_events {
+                let notification = RpcNotification::new(
+                    "event",
+                    json!({
+                        "subscription_id": &subscription_id,
+                        "event": {
+                            "seq": event.seq,
+                            "run_id": event.run_id,
+                            "event_method": event.event_method,
+                            "kind": event.kind,
+                            "summary": event.summary,
+                            "payload_json": event.payload_json,
+                            "created_at": event.created_at,
+                        },
+                        "replay": true,
+                    }),
+                );
+
+                if let Ok(line) = notification.to_ndjson_line() {
+                    let _ = notif_tx.send(line);
+                }
+            }
+
             RpcResponse::ok(id, json!({ "subscription_id": subscription_id, "latest_seq": latest_seq }))
         }
         "run.cancel" => {
