@@ -29,6 +29,16 @@ pub enum CacheMode {
     SharedSymlink,
 }
 
+impl CacheMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Isolated => "isolated",
+            Self::SharedReadonly => "shared_readonly",
+            Self::SharedSymlink => "shared_symlink",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceStatus {
@@ -37,6 +47,18 @@ pub enum WorkspaceStatus {
     Dirty,
     Removed,
     Error,
+}
+
+impl WorkspaceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Dirty => "dirty",
+            Self::Removed => "removed",
+            Self::Error => "error",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
