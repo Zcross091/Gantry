@@ -9,6 +9,9 @@ use workbench_core::{
 use workbench_store::repo;
 use workbench_store::rusqlite::Connection;
 
+/// Type alias for the subscription registry to reduce type complexity.
+pub type SubscriptionRegistry = Arc<Mutex<HashMap<String, (i64, Option<String>)>>>;
+
 /// Dispatches a single JSON-RPC 2.0 request line against the daemon SQLite store.
 /// Note: Local OS socket listener binding (Unix domain socket 0600 on macOS,
 /// SID-restricted named pipe on Windows) is isolated in `main.rs` pending
@@ -19,7 +22,7 @@ pub fn dispatch(
     daemon_pid: u32,
     started_at: &str,
     now_iso: &str,
-    subscriptions: &Arc<Mutex<HashMap<String, (i64, Option<String>)>>>,
+    subscriptions: &SubscriptionRegistry,
     notif_tx: &std::sync::mpsc::Sender<String>,
 ) -> RpcResponse {
     let id = req.id.clone();

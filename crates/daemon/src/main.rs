@@ -1,5 +1,6 @@
 mod dispatcher;
 
+use dispatcher::SubscriptionRegistry;
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::sync::{
@@ -65,8 +66,7 @@ fn main() -> io::Result<()> {
 
     // Shared subscription registry: maps subscription_id -> (cursor, run_id_filter)
     // cursor is the last event seq delivered to this subscriber (advanced on replay and live)
-    let subscriptions: Arc<Mutex<HashMap<String, (i64, Option<String>)>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let subscriptions: SubscriptionRegistry = Arc::new(Mutex::new(HashMap::new()));
 
     // Channel for the event poller to send notifications to the writer thread
     let (notif_tx, notif_rx) = std::sync::mpsc::channel::<String>();
@@ -219,7 +219,6 @@ fn main() -> io::Result<()> {
                     };
                     if tx_item.send(encoded).is_err() {
                         // Main writer has exited; stop.
-                        return;
                     }
                 });
             }
