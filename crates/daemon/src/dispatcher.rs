@@ -38,27 +38,31 @@ pub fn dispatch(
             }),
         ),
         "daemon.status" => {
-            let active_runs: i64 = conn
-                .query_row(
+            // A failed count is reported as an error. Returning zeros here would
+            // make a database fault look like an idle daemon.
+            let counts = (|| -> workbench_store::rusqlite::Result<(i64, i64)> {
+                let active = conn.query_row(
                     "SELECT COUNT(*) FROM runs WHERE state IN ('running','waiting_input','needs_approval')",
                     [],
                     |r| r.get(0),
-                )
-                .unwrap_or(0);
-            let queued_runs: i64 = conn
-                .query_row(
+                )?;
+                let queued = conn.query_row(
                     "SELECT COUNT(*) FROM runs WHERE state = 'queued'",
                     [],
                     |r| r.get(0),
-                )
-                .unwrap_or(0);
-            RpcResponse::ok(
-                id,
-                json!({
-                    "active_runs": active_runs,
-                    "queued_runs": queued_runs,
-                }),
-            )
+                )?;
+                Ok((active, queued))
+            })();
+            match counts {
+                Ok((active_runs, queued_runs)) => RpcResponse::ok(
+                    id,
+                    json!({
+                        "active_runs": active_runs,
+                        "queued_runs": queued_runs,
+                    }),
+                ),
+                Err(e) => RpcResponse::err(id, -32603, format!("status query failed: {e}")),
+            }
         }
         "event.replay" => {
             let after_seq = req

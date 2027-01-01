@@ -55,8 +55,10 @@ fn main() -> io::Result<()> {
 
     // Startup reconciliation of crash-orphaned runs
     let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let reconciled =
-        repo::reconcile_orphaned_runs(&mut conn.lock().unwrap(), &now_iso).unwrap_or_default();
+    // A failure here means the database is not in a state the daemon understands, so
+    // refuse to start rather than serve requests against it.
+    let reconciled = repo::reconcile_orphaned_runs(&mut conn.lock().unwrap(), &now_iso)
+        .map_err(|e| io::Error::other(format!("startup reconciliation failed: {e}")))?;
     if !reconciled.is_empty() {
         eprintln!("reconciled {} orphaned run(s) to failed", reconciled.len());
     }
