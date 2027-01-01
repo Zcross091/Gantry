@@ -51,6 +51,6 @@ cargo test --workspace
 - [ ] No secrets, tokens, or real API keys anywhere in diffs, logs, or fixtures
 - [ ] All unverified platform/CLI assumptions flagged under **Needs Verification**
 - [ ] Unit tests added for new Rust or TypeScript behavior
-- [ ] `bun run lint` and `npm run build` pass cleanly
+- [ ] `bun run lint` and `bun run build` pass cleanly
 - [ ] `cargo test --workspace` passes on Linux, macOS, and Windows (when Rust changes are included)
 - [ ] Summary lists files changed, tests executed, and anything that could not be verified
