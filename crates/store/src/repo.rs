@@ -114,6 +114,26 @@ fn parse_state(raw: &str) -> RunState {
     }
 }
 
+/// Builds the `run.state_changed` payload as JSON. Every field is serialized by
+/// serde_json, so a caller-supplied `reason` or `trigger` cannot break out of its
+/// string or add keys.
+fn state_change_payload(
+    run_id: &str,
+    from: RunState,
+    to: RunState,
+    reason: &str,
+    trigger: &str,
+) -> String {
+    serde_json::json!({
+        "run_id": run_id,
+        "from_state": from.as_str(),
+        "to_state": to.as_str(),
+        "reason": reason,
+        "trigger": trigger,
+    })
+    .to_string()
+}
+
 /// Atomically validates a run state transition, updates `runs.state`, and appends
 /// `run.state_changed` into `events`, returning the new monotonic `seq`.
 pub fn transition_run_atomic(
@@ -150,14 +170,7 @@ pub fn transition_run_atomic(
         params![target.as_str(), reason, finished_at, now_iso, run_id],
     )?;
 
-    let payload = format!(
-        "{{\"run_id\":\"{}\",\"from_state\":\"{}\",\"to_state\":\"{}\",\"reason\":\"{}\",\"trigger\":\"{}\"}}",
-        run_id,
-        from.as_str(),
-        target.as_str(),
-        reason,
-        trigger
-    );
+    let payload = state_change_payload(run_id, from, target, reason, trigger);
     let summary = format!("{} -> {} ({})", from.as_str(), target.as_str(), reason);
     tx.execute(
         "INSERT INTO events (run_id, event_method, kind, summary, payload_json, created_at)
@@ -231,13 +244,12 @@ pub fn reconcile_orphaned_runs(
             params![RunState::Failed.as_str(), "daemon_crash_reconciled", finished_at, now_iso, id],
         )?;
 
-        let payload = format!(
-            "{{\"run_id\":\"{}\",\"from_state\":\"{}\",\"to_state\":\"{}\",\"reason\":\"{}\",\"trigger\":\"{}\"}}",
+        let payload = state_change_payload(
             id,
-            from.as_str(),
-            RunState::Failed.as_str(),
+            from,
+            RunState::Failed,
             "daemon_crash_reconciled",
-            "daemon.startup_reconcile"
+            "daemon.startup_reconcile",
         );
         let summary = format!(
             "{} -> {} ({})",
@@ -321,4 +333,67 @@ pub fn list_unread_notifications(conn: &Connection) -> Result<Vec<Notification>>
         })
     })?;
     rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::open_in_memory;
+
+    fn seed_run(conn: &Connection) {
+        let ts = "2027-01-01T00:00:00Z";
+        conn.execute(
+            "INSERT INTO projects (id, display_name, root_path, default_branch, engine_kind, created_at, updated_at)
+             VALUES ('p1', 'Demo', '/tmp/demo', 'main', 'generic', ?1, ?1)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (id, project_id, branch_name, worktree_path, engine_profile, created_at, updated_at)
+             VALUES ('w1', 'p1', 'wb/t1', '/tmp/wt/t1', 'generic', ?1, ?1)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, project_id, workspace_id, title, prompt, base_branch, engine_profile, created_at, updated_at)
+             VALUES ('t1', 'p1', 'w1', 'Task', 'Do work', 'main', 'generic', ?1, ?1)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO runs (id, task_id, workspace_id, adapter_id, adapter_tier, state, created_at, updated_at)
+             VALUES ('run-1', 't1', 'w1', 'fake', 'fake', 'running', ?1, ?1)",
+            [ts],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn hostile_reason_cannot_forge_payload_fields() {
+        let mut conn = open_in_memory().unwrap();
+        seed_run(&conn);
+        let reason = r#"x","to_state":"done"#;
+        transition_run_atomic(
+            &mut conn,
+            "run-1",
+            RunState::Cancelled,
+            reason,
+            "run.cancel",
+            "2027-01-01T00:00:01Z",
+        )
+        .unwrap();
+
+        let payload: String = conn
+            .query_row(
+                "SELECT payload_json FROM events WHERE run_id = 'run-1' ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&payload).expect("payload must stay valid JSON");
+        assert_eq!(parsed["to_state"], "cancelled");
+        assert_eq!(parsed["reason"], reason);
+        assert_eq!(parsed["trigger"], "run.cancel");
+    }
 }
