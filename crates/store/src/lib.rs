@@ -12,6 +12,7 @@ use rusqlite::{Connection, Result};
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_add_fk_indexes.sql");
+const MIGRATION_0003: &str = include_str!("../migrations/0003_events_append_only.sql");
 
 /// Opens a SQLite connection configured with WAL mode, foreign keys, and busy timeout,
 /// then applies embedded migrations idempotently.
@@ -44,6 +45,7 @@ fn configure_connection(conn: &Connection) -> Result<()> {
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_init", MIGRATION_0001),
     ("0002_add_fk_indexes", MIGRATION_0002),
+    ("0003_events_append_only", MIGRATION_0003),
 ];
 
 /// Runs embedded SQL migrations inside transactions, skipping any already recorded
@@ -171,5 +173,27 @@ mod tests {
             on_disk, registered,
             "every .sql file in migrations/ must be listed in MIGRATIONS"
         );
+    }
+
+    #[test]
+    fn events_cannot_be_updated_or_deleted() {
+        let conn = open_in_memory().expect("open in-memory db");
+        conn.execute(
+            "INSERT INTO events (run_id, event_method, kind, summary, payload_json, created_at)
+             VALUES (NULL, 'daemon.test', 'info', 'original', '{}', '2027-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("inserting an event still works");
+
+        let update = conn.execute("UPDATE events SET summary = 'rewritten'", []);
+        assert!(update.is_err(), "UPDATE on events must be rejected");
+
+        let delete = conn.execute("DELETE FROM events", []);
+        assert!(delete.is_err(), "DELETE on events must be rejected");
+
+        let summary: String = conn
+            .query_row("SELECT summary FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(summary, "original");
     }
 }
