@@ -227,6 +227,15 @@ fn main() -> io::Result<()> {
             }
             // Drop the shared clone so the writer knows all workers are done.
             drop(tx_clone);
+            // stdin closed (the parent app exited) or failed: stop the daemon.
+            // Subscriptions belong to this stdio connection, so they are cleared too.
+            // Active runs are left as they are; startup reconciliation marks
+            // them failed on the next launch.
+            subscriptions_reader
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
+            shutdown_for_reader.store(true, Ordering::SeqCst);
         });
     }
 
