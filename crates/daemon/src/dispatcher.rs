@@ -20,6 +20,7 @@ pub type SubscriptionRegistry = Arc<Mutex<HashMap<String, (i64, Option<String>)>
 ///
 /// Without this, a panic inside a request worker kills the thread before it sends
 /// a reply, so the client waits forever for that request id.
+#[allow(clippy::too_many_arguments)] // same parameters as `dispatch`
 pub fn dispatch_guarded(
     conn: &mut Connection,
     req: &RpcRequest,
