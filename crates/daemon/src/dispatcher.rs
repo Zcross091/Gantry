@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 use workbench_core::{
@@ -24,6 +25,7 @@ pub fn dispatch(
     now_iso: &str,
     subscriptions: &SubscriptionRegistry,
     notif_tx: &std::sync::mpsc::Sender<String>,
+    shutdown_requested: &AtomicBool,
 ) -> RpcResponse {
     let id = req.id.clone();
 
@@ -224,10 +226,23 @@ pub fn dispatch(
             // Intentional stop: cancel all active runs so a restart does not
             // reconcile them as crash-orphaned (mirrors the SIGINT/SIGTERM path).
             match repo::cancel_active_runs_on_shutdown(conn, now_iso) {
-                Ok(cancelled) => RpcResponse::ok(
-                    id,
-                    json!({ "cancelled_runs": cancelled, "shutting_down": true }),
-                ),
+                Ok(cancelled) => {
+                    // Announce the stop before flagging it, so the notification is
+                    // queued ahead of the writer's drain window.
+                    let notification = RpcNotification::new(
+                        "daemon.shutting_down",
+                        json!({ "cancelled_runs": cancelled.len() }),
+                    );
+                    if let Ok(line) = notification.to_ndjson_line() {
+                        let _ = notif_tx.send(line);
+                    }
+                    // Main loop stops the reader, poller and writer once this is set.
+                    shutdown_requested.store(true, Ordering::SeqCst);
+                    RpcResponse::ok(
+                        id,
+                        json!({ "cancelled_runs": cancelled, "shutting_down": true }),
+                    )
+                }
                 Err(e) => RpcResponse::err(id, -32603, e.to_string()),
             }
         }
@@ -292,6 +307,7 @@ mod tests {
         >,
     ) -> (RpcResponse, Vec<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
+        let shutdown = AtomicBool::new(false);
         let resp = dispatch(
             conn,
             req,
@@ -300,6 +316,7 @@ mod tests {
             "2026-12-31T00:00:00Z",
             subs,
             &tx,
+            &shutdown,
         );
         let mut notifs = Vec::new();
         while let Ok(line) = rx.try_recv() {
@@ -503,5 +520,31 @@ mod tests {
         assert!(resp.error.is_some());
         let err = resp.error.unwrap();
         assert_eq!(err.code, ERR_INVALID_PARAMS);
+    }
+
+    #[test]
+    fn daemon_shutdown_sets_flag_and_emits_notification() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shutdown = AtomicBool::new(false);
+        let req = make_req("daemon.shutdown", json!({}));
+        let resp = dispatch(
+            &mut conn,
+            &req,
+            std::process::id(),
+            "2026-12-31T00:00:00Z",
+            "2026-12-31T00:00:00Z",
+            &subs,
+            &tx,
+            &shutdown,
+        );
+
+        assert!(resp.result.is_some());
+        assert_eq!(resp.result.unwrap()["shutting_down"], true);
+        assert!(shutdown.load(Ordering::SeqCst));
+        let line = rx.try_recv().expect("shutdown notification queued");
+        let notif: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(notif["method"], "daemon.shutting_down");
     }
 }
