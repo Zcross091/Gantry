@@ -159,13 +159,21 @@ impl WorktreeManager {
     }
 
     /// Removes a worktree. Refuses dirty worktrees unless `force` is explicitly true.
+    ///
+    /// Branch handling:
+    /// - The branch tip is first saved under `refs/gantry/archive/<branch>-<nanos>`,
+    ///   so the task's commits stay reachable even if the branch is deleted.
+    /// - `force` deletes the branch with `-D`. Without `force` the branch is kept,
+    ///   so its commits remain visible to the user.
+    ///
+    /// Returns the archive ref that was written, if a branch was given.
     pub fn remove(
         &self,
         repo_root: &Path,
         worktree_path: &Path,
         branch_name: Option<&str>,
         force: bool,
-    ) -> Result<(), WorktreeError> {
+    ) -> Result<Option<String>, WorktreeError> {
         let repo_lock = self.lock_for(repo_root);
         let _guard = repo_lock.lock().expect("repo mutex poisoned");
 
@@ -175,6 +183,12 @@ impl WorktreeManager {
             });
         }
 
+        // Archive before anything is removed, so a failure later cannot lose the tip.
+        let archive_ref = match branch_name {
+            Some(branch) => Some(Self::archive_branch_tip(repo_root, branch)?),
+            None => None,
+        };
+
         let wt_str = worktree_path.to_string_lossy();
         if force {
             Self::run_git(repo_root, &["worktree", "remove", "--force", &wt_str])?;
@@ -183,11 +197,24 @@ impl WorktreeManager {
         }
         Self::run_git(repo_root, &["worktree", "prune"])?;
 
-        if let Some(branch) = branch_name {
-            let flag = if force { "-D" } else { "-d" };
-            let _ = Self::run_git(repo_root, &["branch", flag, branch]);
+        if let (Some(branch), true) = (branch_name, force) {
+            // Failures are returned, not ignored. The archive ref already holds the tip.
+            Self::run_git(repo_root, &["branch", "-D", branch])?;
         }
-        Ok(())
+        Ok(archive_ref)
+    }
+
+    /// Writes `refs/gantry/archive/<branch>-<nanos>` pointing at the branch tip and
+    /// returns the ref name. The timestamp keeps an earlier archive from being
+    /// overwritten when the same branch name is reused.
+    fn archive_branch_tip(repo_root: &Path, branch: &str) -> Result<String, WorktreeError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let reference = format!("refs/gantry/archive/{branch}-{nanos}");
+        Self::run_git(repo_root, &["update-ref", &reference, branch])?;
+        Ok(reference)
     }
 }
 
@@ -279,6 +306,74 @@ mod tests {
         mgr.remove(&repo, &wt, Some("wb/t1"), true).unwrap();
         assert!(!wt.exists());
         assert!(!mgr.is_dirty(&repo).unwrap());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn forced_removal_archives_branch_commits_before_deleting_branch() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("gantry_wt_archive_{nanos}"));
+        let repo = base.join("repo");
+        let wt = base.join("wt-1");
+        fs::create_dir_all(&repo).unwrap();
+
+        let mgr = WorktreeManager::new();
+        WorktreeManager::run_git(&repo, &["init", "-b", "main"]).unwrap();
+        WorktreeManager::run_git(&repo, &["config", "user.email", "t@example.invalid"]).unwrap();
+        WorktreeManager::run_git(&repo, &["config", "user.name", "Test"]).unwrap();
+        fs::write(repo.join("README.md"), "# Test\n").unwrap();
+        WorktreeManager::run_git(&repo, &["add", "."]).unwrap();
+        WorktreeManager::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+        mgr.create(&repo, &wt, "wb/keep", "main").unwrap();
+        fs::write(wt.join("agent.txt"), "work").unwrap();
+        WorktreeManager::run_git(&wt, &["add", "."]).unwrap();
+        WorktreeManager::run_git(&wt, &["commit", "-m", "agent work"]).unwrap();
+        let tip = WorktreeManager::run_git(&repo, &["rev-parse", "wb/keep"])
+            .unwrap()
+            .trim()
+            .to_string();
+
+        let archive = mgr
+            .remove(&repo, &wt, Some("wb/keep"), true)
+            .unwrap()
+            .expect("archive ref written");
+
+        // The branch is gone, but its tip is still reachable through the archive ref.
+        assert!(WorktreeManager::run_git(&repo, &["rev-parse", "--verify", "wb/keep"]).is_err());
+        let archived = WorktreeManager::run_git(&repo, &["rev-parse", &archive])
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(archived, tip);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn non_forced_removal_keeps_the_branch() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("gantry_wt_keep_{nanos}"));
+        let repo = base.join("repo");
+        let wt = base.join("wt-1");
+        fs::create_dir_all(&repo).unwrap();
+
+        let mgr = WorktreeManager::new();
+        WorktreeManager::run_git(&repo, &["init", "-b", "main"]).unwrap();
+        WorktreeManager::run_git(&repo, &["config", "user.email", "t@example.invalid"]).unwrap();
+        WorktreeManager::run_git(&repo, &["config", "user.name", "Test"]).unwrap();
+        fs::write(repo.join("README.md"), "# Test\n").unwrap();
+        WorktreeManager::run_git(&repo, &["add", "."]).unwrap();
+        WorktreeManager::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+        mgr.create(&repo, &wt, "wb/clean", "main").unwrap();
+        mgr.remove(&repo, &wt, Some("wb/clean"), false).unwrap();
+        assert!(WorktreeManager::run_git(&repo, &["rev-parse", "--verify", "wb/clean"]).is_ok());
         let _ = fs::remove_dir_all(base);
     }
 }
