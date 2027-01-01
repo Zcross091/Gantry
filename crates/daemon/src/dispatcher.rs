@@ -16,6 +16,76 @@ pub const ERR_INTERNAL: i32 = -32603;
 /// Type alias for the subscription registry to reduce type complexity.
 pub type SubscriptionRegistry = Arc<Mutex<HashMap<String, (i64, Option<String>)>>>;
 
+/// Number of events fetched per SQL page during replay and live delivery.
+const REPLAY_PAGE_SIZE: i64 = 100;
+
+/// Builds the `event` notification for one stored event, or `None` if the
+/// subscription's run_id filter excludes it.
+fn event_notification(
+    subscription_id: &str,
+    event: &workbench_store::models::Event,
+    run_id_filter: Option<&str>,
+    replay: bool,
+) -> Option<String> {
+    if let Some(filter) = run_id_filter {
+        if event.run_id.as_deref() != Some(filter) {
+            return None;
+        }
+    }
+    let mut params = json!({
+        "subscription_id": subscription_id,
+        "event": {
+            "seq": event.seq,
+            "run_id": event.run_id,
+            "event_method": event.event_method,
+            "kind": event.kind,
+            "summary": event.summary,
+            "payload_json": event.payload_json,
+            "created_at": event.created_at,
+        },
+    });
+    if replay {
+        params["replay"] = json!(true);
+    }
+    RpcNotification::new("event", params).to_ndjson_line().ok()
+}
+
+/// Sends every event newer than each subscription's own cursor, advancing each
+/// cursor as it goes. Called periodically by the poller thread while it holds the
+/// connection lock, so it sees a consistent view of the events table.
+pub fn deliver_live_events(
+    conn: &Connection,
+    subscriptions: &SubscriptionRegistry,
+    notif_tx: &std::sync::mpsc::Sender<String>,
+) {
+    let mut subs = subscriptions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (subscription_id, (cursor, run_id_filter)) in subs.iter_mut() {
+        loop {
+            let page = match repo::events_after_seq(conn, *cursor, REPLAY_PAGE_SIZE) {
+                Ok(events) => events,
+                Err(e) => {
+                    eprintln!("live delivery failed for {subscription_id}: {e}");
+                    break;
+                }
+            };
+            let page_len = page.len() as i64;
+            for event in &page {
+                *cursor = (*cursor).max(event.seq);
+                if let Some(line) =
+                    event_notification(subscription_id, event, run_id_filter.as_deref(), false)
+                {
+                    let _ = notif_tx.send(line);
+                }
+            }
+            if page_len < REPLAY_PAGE_SIZE {
+                break;
+            }
+        }
+    }
+}
+
 /// Runs [`dispatch`] and converts a panic into a JSON-RPC internal error.
 ///
 /// Without this, a panic inside a request worker kills the thread before it sends
@@ -155,49 +225,38 @@ pub fn dispatch(
                 .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
                 .unwrap_or(0);
 
-            // Immediately replay any events that occurred after after_seq
-            let replay_events = match repo::events_after_seq(conn, after_seq, 100) {
-                Ok(events) => events,
-                Err(e) => {
-                    eprintln!(
-                        "Failed to replay events for subscription {}: {}",
-                        subscription_id, e
-                    );
-                    vec![]
-                }
-            };
-
-            // Filter replay by run_id and track cursor
+            // Replay every event after after_seq, in pages, so a client that is far
+            // behind is caught up in one call. The connection lock is held for the
+            // whole dispatch, so no event can be appended between this replay and the
+            // subscription being registered below.
             let mut cursor = after_seq;
-            for event in &replay_events {
-                if let Some(filter) = &run_id_filter {
-                    if event.run_id.as_deref() != Some(filter.as_str()) {
-                        continue;
+            loop {
+                let page = match repo::events_after_seq(conn, cursor, REPLAY_PAGE_SIZE) {
+                    Ok(events) => events,
+                    Err(e) => {
+                        eprintln!(
+                            "Failed to replay events for subscription {}: {}",
+                            subscription_id, e
+                        );
+                        break;
+                    }
+                };
+                let page_len = page.len() as i64;
+                for event in &page {
+                    cursor = cursor.max(event.seq);
+                    if let Some(line) =
+                        event_notification(&subscription_id, event, run_id_filter.as_deref(), true)
+                    {
+                        let _ = notif_tx.send(line);
                     }
                 }
-                let notification = RpcNotification::new(
-                    "event",
-                    json!({
-                        "subscription_id": &subscription_id,
-                        "event": {
-                            "seq": event.seq,
-                            "run_id": event.run_id,
-                            "event_method": event.event_method,
-                            "kind": event.kind,
-                            "summary": event.summary,
-                            "payload_json": event.payload_json,
-                            "created_at": event.created_at,
-                        },
-                        "replay": true,
-                    }),
-                );
-                if let Ok(line) = notification.to_ndjson_line() {
-                    let _ = notif_tx.send(line);
+                if page_len < REPLAY_PAGE_SIZE {
+                    break;
                 }
-                cursor = cursor.max(event.seq);
             }
 
-            // Register subscription with advanced cursor
+            // Register the subscription at the replay cursor. Live delivery in
+            // deliver_live_events continues from this same cursor.
             {
                 let mut subs = subscriptions
                     .lock()
@@ -634,5 +693,78 @@ mod tests {
             &shutdown,
         );
         assert!(ok.result.is_some());
+    }
+
+    #[test]
+    fn subscribe_replays_beyond_one_page() {
+        let mut conn = make_conn();
+        for seq in 1..=250 {
+            insert_event(&mut conn, seq, None, "run.state_changed", "state", "tick");
+        }
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let req = make_req("event.subscribe", json!({ "after_seq": 0 }));
+        let (resp, notifs) = dispatch_with_subs(&mut conn, &req, &subs);
+
+        assert!(resp.result.is_some());
+        assert_eq!(
+            notifs.len(),
+            250,
+            "all events must be replayed, not just the first page"
+        );
+        let sub_id = resp.result.unwrap()["subscription_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(subs.lock().unwrap().get(&sub_id).unwrap().0, 250);
+    }
+
+    #[test]
+    fn live_delivery_sends_each_event_once_per_subscription() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let req = make_req("event.subscribe", json!({ "after_seq": 0 }));
+        let _ = dispatch_with_subs(&mut conn, &req, &subs);
+
+        for seq in 1..=150 {
+            insert_event(&mut conn, seq, None, "run.state_changed", "state", "tick");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        deliver_live_events(&conn, &subs, &tx);
+        assert_eq!(rx.try_iter().count(), 150);
+
+        // Nothing new: nothing sent.
+        deliver_live_events(&conn, &subs, &tx);
+        assert_eq!(rx.try_iter().count(), 0);
+
+        // Only the two new events are sent.
+        insert_event(&mut conn, 151, None, "run.state_changed", "state", "tick");
+        insert_event(&mut conn, 152, None, "run.state_changed", "state", "tick");
+        deliver_live_events(&conn, &subs, &tx);
+        assert_eq!(rx.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn filtered_subscription_still_advances_cursor_past_skipped_events() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        // run_id filter that matches none of the events below (they have no run).
+        let req = make_req(
+            "event.subscribe",
+            json!({ "after_seq": 0, "run_id": "run-missing" }),
+        );
+        let (resp, _) = dispatch_with_subs(&mut conn, &req, &subs);
+        let sub_id = resp.result.unwrap()["subscription_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        for seq in 1..=5 {
+            insert_event(&mut conn, seq, None, "run.state_changed", "state", "tick");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        deliver_live_events(&conn, &subs, &tx);
+
+        assert_eq!(rx.try_iter().count(), 0, "filter excludes every event");
+        assert_eq!(subs.lock().unwrap().get(&sub_id).unwrap().0, 5);
     }
 }
