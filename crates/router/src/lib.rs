@@ -199,13 +199,21 @@ pub struct RouteDecision {
 
 /// Selects provider profiles by rule with rate-limit/timeout failover and soft budget warnings.
 /// Never logs or embeds secret values inside decision structs.
+///
+/// `failed_profile_id` names the profile that produced `prior_failure`. Only the
+/// primary profile has a failover target, so a failure on any other profile returns
+/// `AllProfilesExhausted` rather than routing back to the same fallback.
 pub fn select_route(
     rule: &RouteRule,
     profiles: &[RouteProfile],
     keys: &dyn KeyStore,
     prior_failure: Option<DispatchFailure>,
+    failed_profile_id: Option<&str>,
 ) -> Result<RouteDecision, RouterError> {
     let find = |id: &str| profiles.iter().find(|p| p.id == id && p.enabled);
+    // The failing profile may have been disabled after the request left, so it is
+    // looked up without the enabled check when it is only used as the `from` side.
+    let find_any = |id: &str| profiles.iter().find(|p| p.id == id);
 
     let primary = find(&rule.primary_profile_id);
     let fallback = rule.fallback_profile_id.as_deref().and_then(find);
@@ -220,7 +228,14 @@ pub fn select_route(
     };
 
     if should_failover {
-        let from = primary.ok_or_else(|| RouterError::NoEligibleProfile(rule.id.clone()))?;
+        let failing_id = failed_profile_id.unwrap_or(&rule.primary_profile_id);
+        if failing_id != rule.primary_profile_id {
+            // Only the primary has a failover target. A failure on the fallback (or any
+            // other profile) has nowhere further to go.
+            return Err(RouterError::AllProfilesExhausted(rule.id.clone()));
+        }
+        let from = find_any(&rule.primary_profile_id)
+            .ok_or_else(|| RouterError::NoEligibleProfile(rule.id.clone()))?;
         let to = fallback.ok_or_else(|| RouterError::AllProfilesExhausted(rule.id.clone()))?;
         if !keys.has_key(&to.key_ref) {
             return Err(RouterError::KeyRefMissing(to.key_ref.clone()));
@@ -324,7 +339,7 @@ mod tests {
             initial_backoff_ms: 100,
             max_backoff_ms: 5_000,
         };
-        let decision = select_route(&rule, &sample_profiles(), &keys, None).unwrap();
+        let decision = select_route(&rule, &sample_profiles(), &keys, None, None).unwrap();
         assert_eq!(decision.profile.key_ref, "KEY_REF_1");
         assert!(decision.failover.is_none());
         assert_eq!(decision.budget_warning.unwrap().threshold_pct, 85);
@@ -351,6 +366,7 @@ mod tests {
             &sample_profiles(),
             &keys,
             Some(DispatchFailure::Http429RateLimit),
+            Some("prof_paid"),
         )
         .unwrap();
         assert_eq!(decision.profile.id, "prof_free");
@@ -381,6 +397,7 @@ mod tests {
             &sample_profiles(),
             &keys,
             Some(DispatchFailure::Http5xxTransient),
+            Some("prof_paid"),
         )
         .unwrap();
         assert_eq!(decision.profile.id, "prof_free");
@@ -411,6 +428,7 @@ mod tests {
             &sample_profiles(),
             &keys,
             Some(DispatchFailure::Http5xxTransient),
+            Some("prof_paid"),
         )
         .unwrap();
         // Should stay on primary when failover_on_server_error is false
@@ -467,5 +485,66 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert!(calls[0].as_millis() >= 50 && calls[0].as_millis() <= 100);
         assert!(calls[1].as_millis() >= 100 && calls[1].as_millis() <= 200);
+    }
+
+    fn failover_rule() -> RouteRule {
+        RouteRule {
+            id: "rule_default".into(),
+            primary_profile_id: "prof_paid".into(),
+            fallback_profile_id: Some("prof_free".into()),
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 5_000,
+        }
+    }
+
+    fn both_keys() -> InMemoryKeyStore {
+        let mut keys = InMemoryKeyStore::default();
+        keys.insert("KEY_REF_1", "placeholder-not-real-1");
+        keys.insert("KEY_REF_2", "placeholder-not-real-2");
+        keys
+    }
+
+    #[test]
+    fn failure_on_fallback_does_not_route_back_to_fallback() {
+        let err = select_route(
+            &failover_rule(),
+            &sample_profiles(),
+            &both_keys(),
+            Some(DispatchFailure::Http429RateLimit),
+            Some("prof_free"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, RouterError::AllProfilesExhausted(_)));
+    }
+
+    #[test]
+    fn disabled_primary_still_fails_over_from_its_recorded_failure() {
+        let mut profiles = sample_profiles();
+        profiles[0].enabled = false;
+        let decision = select_route(
+            &failover_rule(),
+            &profiles,
+            &both_keys(),
+            Some(DispatchFailure::Http429RateLimit),
+            Some("prof_paid"),
+        )
+        .unwrap();
+        assert_eq!(decision.profile.id, "prof_free");
+        let fo = decision.failover.expect("failover event recorded");
+        assert_eq!(fo.from_profile_id, "prof_paid");
+        assert_eq!(fo.to_profile_id, "prof_free");
+    }
+
+    #[test]
+    fn disabled_primary_without_failure_uses_fallback_without_failover_event() {
+        let mut profiles = sample_profiles();
+        profiles[0].enabled = false;
+        let decision = select_route(&failover_rule(), &profiles, &both_keys(), None, None).unwrap();
+        assert_eq!(decision.profile.id, "prof_free");
+        assert!(decision.failover.is_none());
     }
 }
