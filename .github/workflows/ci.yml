@@ -30,3 +30,20 @@ jobs:
       - run: cargo clippy --workspace -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --workspace --release
+  tauri-shell:
+    # The Tauri crate is excluded from the Cargo workspace, so the rust-workspace job
+    # never compiles it. This job compiles it on pull requests so that breakage
+    # shows up before a release tag.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      # tauri::generate_context! reads frontendDist at compile time, so dist/ must exist.
+      - run: bun run build
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri 2 Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
