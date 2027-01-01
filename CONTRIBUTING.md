@@ -20,9 +20,9 @@ Thanks for helping build Gantry. This project favors simple, boring, well-tested
 ### Frontend & Interactive App
 
 ```bash
-npm install
-npm run lint     # tsc --noEmit
-npm run build    # Vite production bundle into dist/
+bun install
+bun run lint     # tsc --noEmit
+bun run build    # Vite production bundle into dist/
 ```
 
 ### Rust Workspace (requires Rust stable)
@@ -51,6 +51,6 @@ cargo test --workspace
 - [ ] No secrets, tokens, or real API keys anywhere in diffs, logs, or fixtures
 - [ ] All unverified platform/CLI assumptions flagged under **Needs Verification**
 - [ ] Unit tests added for new Rust or TypeScript behavior
-- [ ] `npm run lint` and `npm run build` pass cleanly
+- [ ] `bun run lint` and `npm run build` pass cleanly
 - [ ] `cargo test --workspace` passes on Linux, macOS, and Windows (when Rust changes are included)
 - [ ] Summary lists files changed, tests executed, and anything that could not be verified
