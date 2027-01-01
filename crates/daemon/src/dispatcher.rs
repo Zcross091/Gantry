@@ -17,6 +17,8 @@ pub type SubscriptionRegistry = Arc<Mutex<HashMap<String, (i64, Option<String>)>
 /// Note: Local OS socket listener binding (Unix domain socket 0600 on macOS,
 /// SID-restricted named pipe on Windows) is isolated in `main.rs` pending
 /// target-platform verification listed in docs/architecture.md Section 5.
+// Each parameter is a separate shared daemon resource, so the count is deliberate.
+#[allow(clippy::too_many_arguments)]
 pub fn dispatch(
     conn: &mut Connection,
     req: &RpcRequest,
