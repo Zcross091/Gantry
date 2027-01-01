@@ -10,8 +10,50 @@ use workbench_core::{
 use workbench_store::repo;
 use workbench_store::rusqlite::Connection;
 
+/// JSON-RPC "internal error" code, returned when a request handler panics.
+pub const ERR_INTERNAL: i32 = -32603;
+
 /// Type alias for the subscription registry to reduce type complexity.
 pub type SubscriptionRegistry = Arc<Mutex<HashMap<String, (i64, Option<String>)>>>;
+
+/// Runs [`dispatch`] and converts a panic into a JSON-RPC internal error.
+///
+/// Without this, a panic inside a request worker kills the thread before it sends
+/// a reply, so the client waits forever for that request id.
+pub fn dispatch_guarded(
+    conn: &mut Connection,
+    req: &RpcRequest,
+    daemon_pid: u32,
+    started_at: &str,
+    now_iso: &str,
+    subscriptions: &SubscriptionRegistry,
+    notif_tx: &std::sync::mpsc::Sender<String>,
+    shutdown_requested: &AtomicBool,
+) -> RpcResponse {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch(
+            conn,
+            req,
+            daemon_pid,
+            started_at,
+            now_iso,
+            subscriptions,
+            notif_tx,
+            shutdown_requested,
+        )
+    }));
+    match outcome {
+        Ok(resp) => resp,
+        Err(_) => {
+            eprintln!("request handler panicked: method={}", req.method);
+            RpcResponse::err(
+                req.id.clone(),
+                ERR_INTERNAL,
+                "internal error while handling request",
+            )
+        }
+    }
+}
 
 /// Dispatches a single JSON-RPC 2.0 request line against the daemon SQLite store.
 /// Note: Local OS socket listener binding (Unix domain socket 0600 on macOS,
@@ -32,6 +74,8 @@ pub fn dispatch(
     let id = req.id.clone();
 
     match req.method.as_str() {
+        #[cfg(test)]
+        "daemon.test_panic" => panic!("deliberate panic for dispatch_guarded test"),
         "daemon.ping" => RpcResponse::ok(
             id,
             json!({
@@ -154,7 +198,9 @@ pub fn dispatch(
 
             // Register subscription with advanced cursor
             {
-                let mut subs = subscriptions.lock().unwrap();
+                let mut subs = subscriptions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 subs.insert(subscription_id.clone(), (cursor, run_id_filter));
             }
 
@@ -167,7 +213,9 @@ pub fn dispatch(
             let Some(sub_id) = req.params.get("subscription_id").and_then(Value::as_str) else {
                 return RpcResponse::err(id, ERR_INVALID_PARAMS, "missing subscription_id");
             };
-            let mut subs = subscriptions.lock().unwrap();
+            let mut subs = subscriptions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let existed = subs.remove(sub_id).is_some();
             if !existed {
                 return RpcResponse::err(
@@ -548,5 +596,42 @@ mod tests {
         let line = rx.try_recv().expect("shutdown notification queued");
         let notif: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(notif["method"], "daemon.shutting_down");
+    }
+
+    #[test]
+    fn dispatch_guarded_turns_panic_into_internal_error() {
+        let mut conn = make_conn();
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let shutdown = AtomicBool::new(false);
+        let req = make_req("daemon.test_panic", json!({}));
+        let resp = dispatch_guarded(
+            &mut conn,
+            &req,
+            std::process::id(),
+            "2026-12-31T00:00:00Z",
+            "2026-12-31T00:00:00Z",
+            &subs,
+            &tx,
+            &shutdown,
+        );
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("panic must produce an error reply");
+        assert_eq!(err.code, ERR_INTERNAL);
+        assert_eq!(resp.id, json!(1));
+
+        // The connection stays usable after the panic.
+        let ping = make_req("daemon.ping", json!({}));
+        let ok = dispatch_guarded(
+            &mut conn,
+            &ping,
+            std::process::id(),
+            "2026-12-31T00:00:00Z",
+            "2026-12-31T00:00:00Z",
+            &subs,
+            &tx,
+            &shutdown,
+        );
+        assert!(ok.result.is_some());
     }
 }

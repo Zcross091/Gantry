@@ -120,7 +120,9 @@ fn main() -> io::Result<()> {
 
                 // Get current subscriptions
                 let current_subscriptions = {
-                    let subs_lock = subscriptions_poller.lock().unwrap();
+                    let subs_lock = subscriptions_poller
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     subs_lock.clone()
                 };
 
@@ -191,12 +193,16 @@ fn main() -> io::Result<()> {
                 thread::spawn(move || {
                     let resp = match serde_json::from_str::<RpcRequest>(&raw) {
                         Ok(req) => {
-                            let mut locked_conn = conn_thread.lock().expect("connection poisoned");
+                            // Recover a poisoned lock so one panic cannot make every
+                            // later request panic too.
+                            let mut locked_conn = conn_thread
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                             // Recompute wall-clock time per request so audit events
                             // reflect when the call actually ran, not process start.
                             let now_iso =
                                 chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-                            dispatcher::dispatch(
+                            dispatcher::dispatch_guarded(
                                 &mut locked_conn,
                                 &req,
                                 pid,
