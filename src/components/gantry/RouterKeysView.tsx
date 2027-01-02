@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { keyRefError } from '../../utils/keyRef';
 import { KeyRound, Plus, Zap } from 'lucide-react';
 import type { GantryState, ProviderTier } from '../../store/gantryStore';
 
@@ -32,16 +33,19 @@ export function RouterKeysView({
   const [keyRef, setKeyRef] = useState('KEY_REF_4');
   const [budget, setBudget] = useState('');
   const [testResult, setTestResult] = useState<string | null>(null);
+  const keyRefProblem = keyRefError(keyRef);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!displayName.trim() || !modelId.trim() || !keyRef.trim()) return;
+    if (!displayName.trim() || !modelId.trim()) return;
+    // Reject instead of rewriting: a pasted API key must not be saved under a mangled handle.
+    if (keyRefError(keyRef) !== null) return;
     onAddProfile({
       displayName: displayName.trim(),
       provider: provider.trim() || 'provider_custom',
       tier,
       modelId: modelId.trim(),
-      keyRef: keyRef.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_'),
+      keyRef: keyRef.trim(),
       softBudgetUsd: budget.trim() ? Number(budget) : null,
     });
     setDisplayName('');
@@ -139,8 +143,14 @@ export function RouterKeysView({
               value={keyRef}
               onChange={(e) => setKeyRef(e.target.value)}
               placeholder="KEY_REF_4"
+              aria-invalid={keyRefProblem !== null}
               className="w-full px-3 py-2 text-sm font-mono text-[#0F172A] bg-white border border-[#DDE2E8] rounded-lg focus:border-[#1D4ED8] focus:outline-none"
             />
+            {keyRefProblem && (
+              <span role="alert" className="block text-[11px] font-normal text-[#B91C1C]">
+                {keyRefProblem}
+              </span>
+            )}
           </label>
           <label className="space-y-1 text-xs font-medium text-[#526071]">
             Soft budget USD (optional)
@@ -164,7 +174,8 @@ export function RouterKeysView({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              disabled={keyRefProblem !== null}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Save profile
             </button>
