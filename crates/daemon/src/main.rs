@@ -186,6 +186,7 @@ fn main() -> io::Result<()> {
                 let started_at = started_at.clone();
                 let subscriptions_worker = subscriptions_reader.clone();
                 let notif_tx_worker = notif_tx_reader.clone();
+                let shutdown_for_worker = shutdown_for_reader.clone();
 
                 thread::spawn(move || {
                     let resp = match serde_json::from_str::<RpcRequest>(&raw) {
@@ -203,6 +204,7 @@ fn main() -> io::Result<()> {
                                 &now_iso,
                                 &subscriptions_worker,
                                 &notif_tx_worker,
+                                &shutdown_for_worker,
                             )
                         }
                         Err(err) => RpcResponse::err(
@@ -225,6 +227,15 @@ fn main() -> io::Result<()> {
             }
             // Drop the shared clone so the writer knows all workers are done.
             drop(tx_clone);
+            // stdin closed (the parent app exited) or failed: stop the daemon.
+            // Subscriptions belong to this stdio connection, so they are cleared too.
+            // Active runs are left as they are; startup reconciliation marks
+            // them failed on the next launch.
+            subscriptions_reader
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
+            shutdown_for_reader.store(true, Ordering::SeqCst);
         });
     }
 
