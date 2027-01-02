@@ -11,6 +11,8 @@ pub enum StoreError {
     NotFound(String),
     #[error(transparent)]
     InvalidTransition(#[from] InvalidTransition),
+    #[error("unknown run state in database: {0:?}")]
+    UnknownState(String),
 }
 
 pub fn insert_project(conn: &Connection, p: &Project) -> Result<()> {
@@ -101,16 +103,18 @@ pub fn insert_run(conn: &Connection, r: &Run) -> Result<()> {
     Ok(())
 }
 
-fn parse_state(raw: &str) -> RunState {
+/// Maps a stored state string to a `RunState`. An unrecognized value is an error.
+/// It is not treated as a terminal state, because that would hide schema drift.
+fn parse_state(raw: &str) -> std::result::Result<RunState, StoreError> {
     match raw {
-        "queued" => RunState::Queued,
-        "running" => RunState::Running,
-        "waiting_input" => RunState::WaitingInput,
-        "needs_approval" => RunState::NeedsApproval,
-        "done" => RunState::Done,
-        "failed" => RunState::Failed,
-        "cancelled" => RunState::Cancelled,
-        _ => RunState::Failed,
+        "queued" => Ok(RunState::Queued),
+        "running" => Ok(RunState::Running),
+        "waiting_input" => Ok(RunState::WaitingInput),
+        "needs_approval" => Ok(RunState::NeedsApproval),
+        "done" => Ok(RunState::Done),
+        "failed" => Ok(RunState::Failed),
+        "cancelled" => Ok(RunState::Cancelled),
+        other => Err(StoreError::UnknownState(other.to_string())),
     }
 }
 
@@ -154,7 +158,7 @@ pub fn transition_run_atomic(
             other => StoreError::Sql(other),
         })?;
 
-    let from = parse_state(&current_raw);
+    let from = parse_state(&current_raw)?;
     from.transition(target)?;
 
     let finished_at = if target.is_terminal() {
@@ -232,7 +236,7 @@ pub fn reconcile_orphaned_runs(
                 other => StoreError::Sql(other),
             })?;
 
-        let from = parse_state(&current_raw);
+        let from = parse_state(&current_raw)?;
         from.transition(RunState::Failed)?;
 
         let finished_at = Some(now_iso);
@@ -396,6 +400,15 @@ mod tests {
         assert_eq!(parsed["reason"], reason);
         assert_eq!(parsed["trigger"], "run.cancel");
     }
+
+    #[test]
+    fn unknown_state_string_is_an_error_not_a_terminal_state() {
+        assert_eq!(parse_state("running").unwrap(), RunState::Running);
+        match parse_state("bogus") {
+            Err(StoreError::UnknownState(raw)) => assert_eq!(raw, "bogus"),
+            other => panic!("expected UnknownState, got {other:?}"),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -456,7 +469,9 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> Result<Run> {
         adapter_tier: parse_adapter_tier(&row.get::<_, String>(4)?),
         routing_rule_id: row.get(5)?,
         active_profile_id: row.get(6)?,
-        state: parse_state(&row.get::<_, String>(7)?),
+        state: parse_state(&row.get::<_, String>(7)?).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(err))
+        })?,
         state_reason: row.get(8)?,
         exit_code: row.get(9)?,
         pid: row.get::<_, Option<i64>>(10)?.map(|pid| pid as u32),
