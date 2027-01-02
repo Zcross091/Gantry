@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "gantry-daemon"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "ctrlc",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-adapters"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-core"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -711,21 +711,21 @@ dependencies = [
 
 [[package]]
 name = "workbench-engines"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "workbench-github"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "workbench-router"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keyring",
  "rand",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-store"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-workspace"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "thiserror",
 ]

@@ -26,7 +26,7 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             label: windows-x64
-            signing: false
+            signing: true
 
     runs-on: ${{ matrix.os }}
 
@@ -90,11 +90,6 @@ jobs:
       - name: Build macOS and Windows installers
         run: cargo tauri build --target ${{ matrix.target }}
         working-directory: apps/desktop
-        env:
-          TAURI_SIGNING_IDENTITY: ${{ matrix.signing && secrets.APPLE_IDENTITY || '' }}
-          TAURI_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ matrix.signing && secrets.WINDOWS_CERT_THUMBPRINT || '' }}
-          TAURI_WINDOWS_CERTIFICATE_PASSWORD: ${{ matrix.signing && secrets.WINDOWS_CERT_PASSWORD || '' }}
-          TAURI_WINDOWS_CERTIFICATE_PATH: ${{ runner.os == 'Windows' && matrix.signing && 'cert.pfx' || '' }}
 
       - name: Notarize macOS installers
         if: runner.os == 'macOS' && matrix.signing
@@ -160,7 +155,10 @@ jobs:
         with:
           tag_name: v${{ steps.version.outputs.version }}
           release_name: "Gantry v${{ steps.version.outputs.version }}"
-          body: "Installable macOS (.dmg/.app) and Windows (.msi/.exe) builds of Gantry."
+          body: ${{ contains(steps.version.outputs.version, '-') && 'Pre-release build of Gantry.' || 'Stable Release' }}
           draft: false
-          prerelease: false
-          files: installer-artifacts/**/*
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          files: |
+            installer-artifacts/dmg/*.dmg
+            installer-artifacts/msi/*.msi
+            installer-artifacts/nsis/*.exe
