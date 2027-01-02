@@ -37,7 +37,17 @@ fn configure_connection(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Runs embedded SQL migrations inside transactions.
+/// Every embedded migration, in the order it must be applied.
+///
+/// A file in `migrations/` that is not listed here is never applied. The
+/// `every_migration_file_is_registered` test fails when that happens.
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init", MIGRATION_0001),
+    ("0002_add_fk_indexes", MIGRATION_0002),
+];
+
+/// Runs embedded SQL migrations inside transactions, skipping any already recorded
+/// in `schema_migrations`.
 pub fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -46,36 +56,20 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         );",
     )?;
 
-    // Migration 0001
-    let already_applied_0001: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
-        ["0001_init"],
-        |row| row.get(0),
-    )?;
-
-    if !already_applied_0001 {
-        let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(MIGRATION_0001)?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?1)",
-            ["0001_init"],
+    for (version, sql) in MIGRATIONS {
+        let already_applied: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+            [version],
+            |row| row.get(0),
         )?;
-        tx.commit()?;
-    }
-
-    // Migration 0002
-    let already_applied_0002: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
-        ["0002_add_fk_indexes"],
-        |row| row.get(0),
-    )?;
-
-    if !already_applied_0002 {
+        if already_applied {
+            continue;
+        }
         let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(MIGRATION_0002)?;
+        tx.execute_batch(sql)?;
         tx.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
-            ["0002_add_fk_indexes"],
+            [version],
         )?;
         tx.commit()?;
     }
@@ -96,7 +90,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 2);
+        assert_eq!(count, MIGRATIONS.len() as i64);
     }
 
     #[test]
@@ -154,5 +148,28 @@ mod tests {
             )
             .expect_err("raw key_ref should be rejected by CHECK constraint");
         assert!(err.to_string().contains("CHECK constraint"));
+    }
+
+    #[test]
+    fn every_migration_file_is_registered() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+            .expect("migrations directory exists")
+            .map(|entry| entry.expect("readable entry").path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("sql"))
+            .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        on_disk.sort();
+
+        let mut registered: Vec<String> = MIGRATIONS
+            .iter()
+            .map(|(version, _)| version.to_string())
+            .collect();
+        registered.sort();
+
+        assert_eq!(
+            on_disk, registered,
+            "every .sql file in migrations/ must be listed in MIGRATIONS"
+        );
     }
 }

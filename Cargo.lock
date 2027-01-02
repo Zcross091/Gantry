@@ -166,13 +166,8 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
- "workbench-adapters",
  "workbench-core",
- "workbench-engines",
- "workbench-github",
- "workbench-router",
  "workbench-store",
- "workbench-workspace",
 ]
 
 [[package]]
@@ -744,6 +739,7 @@ version = "0.1.1"
 dependencies = [
  "rusqlite",
  "serde",
+ "serde_json",
  "thiserror",
  "workbench-core",
 ]
