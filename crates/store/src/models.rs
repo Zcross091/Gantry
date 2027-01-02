@@ -11,6 +11,17 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
+    /// Parses the snake_case name used in the database and over RPC.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "generic" => Some(Self::Generic),
+            "godot" => Some(Self::Godot),
+            "unreal" => Some(Self::Unreal),
+            "android_studio" => Some(Self::AndroidStudio),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Generic => "generic",

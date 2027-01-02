@@ -21,10 +21,10 @@ Prerequisites:
 From the repository root:
 
 ```bash
-npm install
+bun install
 cargo tauri icon apps/desktop/src-tauri/icons/icon.png --output apps/desktop/src-tauri/icons
 cargo build --release -p gantry-daemon
-npm run desktop:build
+bun run desktop:build
 ```
 
 Built installers are placed under `apps/desktop/src-tauri/target/release/bundle/`.
