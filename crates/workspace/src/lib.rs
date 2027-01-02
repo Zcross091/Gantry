@@ -124,6 +124,43 @@ pub enum WorktreeError {
     Io(#[from] std::io::Error),
     #[error("setup command failed with exit code {code:?}: {stderr}")]
     SetupFailed { code: Option<i32>, stderr: String },
+    #[error("invalid {what} name {name:?}: {reason}")]
+    InvalidRefName {
+        what: &'static str,
+        name: String,
+        reason: String,
+    },
+}
+
+/// Checks that `name` is safe to hand to git as a branch or base ref.
+///
+/// Rejects an empty name and a leading `-`, which git would read as an option.
+/// Everything else goes through `git check-ref-format --branch`, which enforces
+/// git's own ref rules.
+fn validate_ref_name(
+    repo_root: &Path,
+    what: &'static str,
+    name: &str,
+) -> Result<(), WorktreeError> {
+    let invalid = |reason: &str| WorktreeError::InvalidRefName {
+        what,
+        name: name.to_string(),
+        reason: reason.to_string(),
+    };
+    if name.trim().is_empty() {
+        return Err(invalid("name is empty"));
+    }
+    if name.starts_with('-') {
+        return Err(invalid("must not start with '-'"));
+    }
+    let status = Command::new("git")
+        .args(["check-ref-format", "--branch", name])
+        .current_dir(repo_root)
+        .output()?;
+    if !status.status.success() {
+        return Err(invalid("rejected by git check-ref-format"));
+    }
+    Ok(())
 }
 
 /// Manages isolated per-task git worktrees using the standard `git` CLI.
@@ -167,6 +204,9 @@ impl WorktreeManager {
         branch_name: &str,
         base_branch: &str,
     ) -> Result<String, WorktreeError> {
+        validate_ref_name(repo_root, "branch", branch_name)?;
+        validate_ref_name(repo_root, "base branch", base_branch)?;
+
         let repo_lock = self.lock_for(repo_root);
         let _guard = repo_lock.lock().expect("repo mutex poisoned");
 
@@ -358,6 +398,7 @@ mod tests {
     }
 
     #[test]
+    #[test]
     fn forced_removal_archives_branch_commits_before_deleting_branch() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -422,6 +463,46 @@ mod tests {
         mgr.create(&repo, &wt, "wb/clean", "main").unwrap();
         mgr.remove(&repo, &wt, Some("wb/clean"), false).unwrap();
         assert!(WorktreeManager::run_git(&repo, &["rev-parse", "--verify", "wb/clean"]).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn create_rejects_names_git_would_misread() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("gantry_wt_names_{nanos}"));
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        WorktreeManager::run_git(&repo, &["init", "-b", "main"]).unwrap();
+
+        let mgr = WorktreeManager::new();
+        let wt = base.join("wt");
+        for bad in [
+            "",
+            "   ",
+            "-x",
+            "--upload-pack=evil",
+            "a..b",
+            "bad name",
+            "x~1",
+        ] {
+            let err = mgr.create(&repo, &wt, bad, "main").unwrap_err();
+            assert!(
+                matches!(err, WorktreeError::InvalidRefName { what: "branch", .. }),
+                "branch {bad:?} should be rejected, got {err:?}"
+            );
+        }
+        let err = mgr.create(&repo, &wt, "wb/ok", "-evil").unwrap_err();
+        assert!(matches!(
+            err,
+            WorktreeError::InvalidRefName {
+                what: "base branch",
+                ..
+            }
+        ));
+        assert!(!wt.exists(), "nothing is created for rejected names");
         let _ = fs::remove_dir_all(base);
     }
 
