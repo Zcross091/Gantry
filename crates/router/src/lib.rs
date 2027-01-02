@@ -166,21 +166,21 @@ pub enum DispatchFailure {
     RetryExhausted,
 }
 
-/// Jittered exponential backoff schedule for retry attempt `attempt`
-/// (0-based), computed from a rule's backoff parameters.
+/// Jittered exponential backoff for retry attempt `attempt` (0-based).
 ///
-/// The delay is `min(initial * 2^attempt, cap)` plus full jitter, where the
-/// jitter is `random(0..=delay) / 2`. The halved jitter bounds the delay to
-/// `[50% * base, 100% * base]`, which both spreads concurrent retries across
-/// the window (preventing a thundering herd on a shared fallback) and keeps
-/// the first attempt near-instant.
+/// Let `capped = min(initial * 2^attempt, max_backoff)`. The returned delay lies
+/// in `[capped - capped/2, capped]`: it never exceeds `max_backoff_ms` and never
+/// drops below half of the scheduled value. The jitter spreads concurrent retries
+/// across that window, which avoids a thundering herd on a shared fallback.
 pub fn backoff_delay_ms(attempt: u32, rule: &RouteRule) -> u64 {
     let exponential = rule
         .initial_backoff_ms
         .saturating_mul(1u64 << attempt.min(32));
-    let capped = exponential.min(rule.max_backoff_ms).saturating_add(1);
-    let jitter = (rand::random::<u64>() % (capped + 1)) / 2;
-    // `capped` is always at least 1, so `capped/2` stays within `capped`.
+    let capped = exponential.min(rule.max_backoff_ms);
+    if capped == 0 {
+        return 0;
+    }
+    let jitter = rand::random::<u64>() % (capped / 2 + 1);
     capped - jitter
 }
 
@@ -188,6 +188,53 @@ pub fn backoff_delay_ms(attempt: u32, rule: &RouteRule) -> u64 {
 /// using `sleep_fn` so tests can observe delays without real waits.
 pub fn sleep_before_retry(attempt: u32, rule: &RouteRule, sleep_fn: &mut impl FnMut(Duration)) {
     sleep_fn(Duration::from_millis(backoff_delay_ms(attempt, rule)));
+}
+
+/// Whether a failure is worth retrying on the same profile before failing over.
+pub fn is_retryable(failure: DispatchFailure) -> bool {
+    matches!(
+        failure,
+        DispatchFailure::Http429RateLimit
+            | DispatchFailure::Http5xxTransient
+            | DispatchFailure::Timeout
+            | DispatchFailure::NetworkUnreachable
+    )
+}
+
+/// Runs `attempt` up to `rule.max_retries + 1` times, sleeping with the rule's
+/// backoff between tries. Returns the first success. A non-retryable failure is
+/// returned as is. If every attempt fails with a retryable failure, the result is
+/// `DispatchFailure::RetryExhausted`, which the caller passes to `select_route`.
+///
+/// `sleep_fn` is injected so tests do not wait in real time.
+pub fn run_with_retries<T>(
+    rule: &RouteRule,
+    mut attempt: impl FnMut(u32) -> Result<T, DispatchFailure>,
+    sleep_fn: &mut impl FnMut(Duration),
+) -> Result<T, DispatchFailure> {
+    let mut retries_done: u32 = 0;
+    loop {
+        let failure = match attempt(retries_done) {
+            Ok(value) => return Ok(value),
+            Err(failure) => failure,
+        };
+        if !is_retryable(failure) {
+            return Err(failure);
+        }
+        if retries_done >= rule.max_retries {
+            return Err(DispatchFailure::RetryExhausted);
+        }
+        sleep_before_retry(retries_done, rule, sleep_fn);
+        retries_done += 1;
+    }
+}
+
+/// Adds `usd` to a profile's recorded spend. Negative, NaN or infinite amounts are
+/// ignored. Persisting the new total is the caller's job.
+pub fn record_spend(profile: &mut RouteProfile, usd: f64) {
+    if usd.is_finite() && usd > 0.0 {
+        profile.spent_usd += usd;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +264,12 @@ pub fn select_route(
 
     let primary = find(&rule.primary_profile_id);
     let fallback = rule.fallback_profile_id.as_deref().and_then(find);
+
+    if prior_failure == Some(DispatchFailure::RetryExhausted) {
+        // Terminal for this rule: the circuit is open, so re-selecting the same primary
+        // would just repeat the failures that exhausted the retries.
+        return Err(RouterError::RetryExhausted(rule.max_retries));
+    }
 
     let should_failover = match prior_failure {
         Some(DispatchFailure::Http429RateLimit) => rule.failover_on_429,
@@ -546,5 +599,114 @@ mod tests {
         let decision = select_route(&failover_rule(), &profiles, &both_keys(), None, None).unwrap();
         assert_eq!(decision.profile.id, "prof_free");
         assert!(decision.failover.is_none());
+    }
+
+    #[test]
+    fn backoff_never_exceeds_max_backoff() {
+        let rule = RouteRule {
+            id: "rule_cap".into(),
+            primary_profile_id: "p".into(),
+            fallback_profile_id: None,
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 500,
+        };
+        for _ in 0..5_000 {
+            assert!(backoff_delay_ms(10, &rule) <= 500);
+        }
+    }
+
+    fn retry_rule(max_retries: u32) -> RouteRule {
+        RouteRule {
+            id: "rule_retry".into(),
+            primary_profile_id: "prof_paid".into(),
+            fallback_profile_id: Some("prof_free".into()),
+            failover_on_429: true,
+            failover_on_timeout: true,
+            failover_on_server_error: true,
+            max_retries,
+            initial_backoff_ms: 1,
+            max_backoff_ms: 1,
+        }
+    }
+
+    #[test]
+    fn run_with_retries_returns_first_success() {
+        let mut sleeps = Vec::new();
+        let result = run_with_retries(
+            &retry_rule(3),
+            |n| {
+                if n < 2 {
+                    Err(DispatchFailure::Http429RateLimit)
+                } else {
+                    Ok(n)
+                }
+            },
+            &mut |d| sleeps.push(d),
+        );
+        assert_eq!(result, Ok(2));
+        assert_eq!(sleeps.len(), 2, "one backoff sleep per failed attempt");
+    }
+
+    #[test]
+    fn run_with_retries_stops_at_max_retries_then_reports_exhaustion() {
+        let mut calls = 0u32;
+        let result: Result<(), _> = run_with_retries(
+            &retry_rule(2),
+            |_| {
+                calls += 1;
+                Err(DispatchFailure::Timeout)
+            },
+            &mut |_| {},
+        );
+        assert_eq!(result, Err(DispatchFailure::RetryExhausted));
+        assert_eq!(calls, 3, "initial attempt plus max_retries retries");
+    }
+
+    #[test]
+    fn run_with_retries_does_not_retry_fatal_failures() {
+        let mut calls = 0u32;
+        let result: Result<(), _> = run_with_retries(
+            &retry_rule(5),
+            |_| {
+                calls += 1;
+                Err(DispatchFailure::Fatal)
+            },
+            &mut |_| {},
+        );
+        assert_eq!(result, Err(DispatchFailure::Fatal));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn exhausted_retries_are_terminal_and_do_not_reselect_primary() {
+        let err = select_route(
+            &retry_rule(2),
+            &sample_profiles(),
+            &{
+                let mut keys = InMemoryKeyStore::default();
+                keys.insert("KEY_REF_1", "placeholder-not-real-1");
+                keys.insert("KEY_REF_2", "placeholder-not-real-2");
+                keys
+            },
+            Some(DispatchFailure::RetryExhausted),
+            Some("prof_paid"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, RouterError::RetryExhausted(2)));
+    }
+
+    #[test]
+    fn record_spend_accumulates_and_ignores_invalid_amounts() {
+        let mut profile = sample_profiles().remove(0);
+        let before = profile.spent_usd;
+        record_spend(&mut profile, 1.25);
+        record_spend(&mut profile, -5.0);
+        record_spend(&mut profile, f64::NAN);
+        record_spend(&mut profile, f64::INFINITY);
+        assert!((profile.spent_usd - (before + 1.25)).abs() < 1e-9);
     }
 }
