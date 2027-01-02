@@ -66,6 +66,54 @@ fn split_command_line(line: &str) -> Result<(String, Vec<String>), WorktreeError
     Ok((program, args))
 }
 
+/// Finds `program` in `dirs`, trying each extension in `exts` (Windows `PATHEXT`).
+///
+/// Rust's `Command` does not apply `PATHEXT`, so on Windows a shim such as
+/// `npm.cmd` is not found by the bare name `npm`. A program that already has an
+/// extension is tried as written. Names containing a path separator are left to
+/// the OS, so this returns `None` for them.
+pub fn resolve_in(program: &str, dirs: &[PathBuf], exts: &[String]) -> Option<PathBuf> {
+    if program.contains(['/', '\\']) {
+        return None;
+    }
+    let has_extension = Path::new(program).extension().is_some();
+    for dir in dirs {
+        let candidates: Vec<String> = if has_extension {
+            vec![program.to_string()]
+        } else {
+            exts.iter().map(|ext| format!("{program}{ext}")).collect()
+        };
+        for name in candidates {
+            let path = dir.join(name);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Returns the executable to spawn for a setup command. On Windows this resolves
+/// the name through `PATH` and `PATHEXT`. Elsewhere the name is used unchanged.
+fn resolve_program(program: &str) -> String {
+    #[cfg(windows)]
+    {
+        let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        let exts: Vec<String> = std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect();
+        if let Some(found) = resolve_in(program, &dirs, &exts) {
+            return found.to_string_lossy().into_owned();
+        }
+    }
+    program.to_string()
+}
+
 #[derive(Debug, Error)]
 pub enum WorktreeError {
     #[error("git command failed ({command}): {stderr}")]
@@ -137,7 +185,7 @@ impl WorktreeManager {
     pub fn run_setup(&self, worktree_path: &Path, command_line: &str) -> Result<(), WorktreeError> {
         let (program, args) = split_command_line(command_line)?;
 
-        let output = Command::new(&program)
+        let output = Command::new(resolve_program(&program))
             .args(&args)
             .current_dir(worktree_path)
             .output()?;
@@ -374,6 +422,38 @@ mod tests {
         mgr.create(&repo, &wt, "wb/clean", "main").unwrap();
         mgr.remove(&repo, &wt, Some("wb/clean"), false).unwrap();
         assert!(WorktreeManager::run_git(&repo, &["rev-parse", "--verify", "wb/clean"]).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn resolve_in_applies_pathext_to_bare_names() {
+        let base = std::env::temp_dir().join(format!(
+            "gantry_resolve_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("tool.CMD"), "@echo off").unwrap();
+        fs::write(base.join("plain"), "#!/bin/sh").unwrap();
+        let dirs = vec![base.clone()];
+        let exts = vec![".EXE".to_string(), ".CMD".to_string()];
+
+        // A bare name finds the shim through PATHEXT.
+        assert_eq!(
+            resolve_in("tool", &dirs, &exts),
+            Some(base.join("tool.CMD"))
+        );
+        // An extensionless file is not picked up by a bare name.
+        assert_eq!(resolve_in("plain", &dirs, &exts), None);
+        // A name that already has an extension is tried as written.
+        assert_eq!(
+            resolve_in("tool.CMD", &dirs, &exts),
+            Some(base.join("tool.CMD"))
+        );
+        // Explicit paths are left to the OS.
+        assert_eq!(resolve_in("sub/tool", &dirs, &exts), None);
         let _ = fs::remove_dir_all(base);
     }
 }
