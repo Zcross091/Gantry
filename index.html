@@ -31,19 +31,7 @@
         }
       }
     </script>
-    <script>
-      (function () {
-        var url = window.location.origin + window.location.pathname;
-        var canonical = document.createElement('link');
-        canonical.rel = 'canonical';
-        canonical.href = url;
-        document.head.appendChild(canonical);
-        var ogUrl = document.createElement('meta');
-        ogUrl.setAttribute('property', 'og:url');
-        ogUrl.setAttribute('content', url);
-        document.head.appendChild(ogUrl);
-      })();
-    </script>
+    <script src="/canonical-link.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;600;700&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
