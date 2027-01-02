@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 use workbench_core::{
@@ -8,6 +9,7 @@ use workbench_core::{
 };
 use workbench_store::repo;
 use workbench_store::rusqlite::Connection;
+use workbench_store::{EngineKind, Project, Task};
 
 /// Type alias for the subscription registry to reduce type complexity.
 pub type SubscriptionRegistry = Arc<Mutex<HashMap<String, (i64, Option<String>)>>>;
@@ -235,12 +237,178 @@ pub fn dispatch(
                 Err(e) => RpcResponse::err(id, -32603, e.to_string()),
             }
         }
+        "project.register" => respond(id, project_register(conn, &req.params, now_iso)),
+        "project.list" => respond(id, project_list(conn)),
+        "task.create" => respond(id, task_create(conn, &req.params, now_iso)),
+        "task.list" => respond(id, task_list(conn, &req.params)),
+        "run.get" => respond(id, run_get(conn, &req.params)),
+        "run.list" => respond(id, run_list(conn, &req.params)),
         other => RpcResponse::err(
             id,
             ERR_METHOD_NOT_FOUND,
             format!("method not implemented yet: {other}"),
         ),
     }
+}
+
+/// Error half of an RPC outcome: JSON-RPC code and message.
+type Failure = (i32, String);
+
+fn invalid(msg: impl Into<String>) -> Failure {
+    (ERR_INVALID_PARAMS, msg.into())
+}
+
+fn store_failure(err: workbench_store::rusqlite::Error) -> Failure {
+    (-32603, err.to_string())
+}
+
+fn respond(id: Value, outcome: Result<Value, Failure>) -> RpcResponse {
+    match outcome {
+        Ok(result) => RpcResponse::ok(id, result),
+        Err((code, message)) => RpcResponse::err(id, code, message),
+    }
+}
+
+fn required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
+    match params.get(key).and_then(Value::as_str) {
+        Some(value) if !value.trim().is_empty() => Ok(value),
+        _ => Err(format!("{key} is required and must be a non-empty string")),
+    }
+}
+
+fn optional_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a string")),
+    }
+}
+
+fn optional_engine_kind(params: &Value, key: &str) -> Result<Option<EngineKind>, String> {
+    optional_str(params, key)?
+        .map(|raw| {
+            EngineKind::parse(raw).ok_or_else(|| {
+                format!("{key} must be one of generic, godot, unreal, android_studio")
+            })
+        })
+        .transpose()
+}
+
+/// Catches only the branch names git would misread as options or split apart.
+/// Full `git check-ref-format` validation is a separate change.
+fn is_plausible_branch(name: &str) -> bool {
+    !name.trim().is_empty() && !name.starts_with('-') && !name.contains(char::is_whitespace)
+}
+
+fn project_register(conn: &Connection, params: &Value, now_iso: &str) -> Result<Value, Failure> {
+    let requested = required_str(params, "root_path").map_err(invalid)?;
+    let requested_path = Path::new(requested);
+    if !requested_path.is_absolute() || !requested_path.is_dir() {
+        return Err(invalid("root_path must be an existing absolute directory"));
+    }
+    let root = requested_path
+        .canonicalize()
+        .map_err(|err| invalid(format!("root_path cannot be resolved: {err}")))?;
+    if !root.join(".git").exists() {
+        return Err(invalid("root_path is not a git repository"));
+    }
+    let root_path = root.to_string_lossy().into_owned();
+    if repo::find_project_by_root_path(conn, &root_path)
+        .map_err(store_failure)?
+        .is_some()
+    {
+        return Err(invalid(format!(
+            "a project is already registered at {root_path}"
+        )));
+    }
+
+    let display_name = match optional_str(params, "display_name").map_err(invalid)? {
+        Some(name) if !name.trim().is_empty() => name.trim().to_string(),
+        _ => root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project")
+            .to_string(),
+    };
+    let default_branch = optional_str(params, "default_branch")
+        .map_err(invalid)?
+        .unwrap_or("main");
+    if !is_plausible_branch(default_branch) {
+        return Err(invalid("default_branch must be a branch name"));
+    }
+    let project = Project {
+        id: format!("proj_{}", Uuid::new_v4().simple()),
+        display_name,
+        root_path,
+        default_branch: default_branch.to_string(),
+        engine_kind: optional_engine_kind(params, "engine_kind")
+            .map_err(invalid)?
+            .unwrap_or(EngineKind::Generic),
+        setup_command: optional_str(params, "setup_command")
+            .map_err(invalid)?
+            .map(str::to_string),
+        created_at: now_iso.to_string(),
+        updated_at: now_iso.to_string(),
+    };
+    repo::insert_project(conn, &project).map_err(store_failure)?;
+    Ok(json!({ "project": project }))
+}
+
+fn project_list(conn: &Connection) -> Result<Value, Failure> {
+    let projects = repo::list_projects(conn).map_err(store_failure)?;
+    Ok(json!({ "projects": projects }))
+}
+
+fn task_create(conn: &Connection, params: &Value, now_iso: &str) -> Result<Value, Failure> {
+    let project_id = required_str(params, "project_id").map_err(invalid)?;
+    let title = required_str(params, "title").map_err(invalid)?;
+    let prompt = required_str(params, "prompt").map_err(invalid)?;
+    let project = repo::get_project(conn, project_id)
+        .map_err(store_failure)?
+        .ok_or_else(|| (ERR_NOT_FOUND, format!("project not found: {project_id}")))?;
+    let base_branch = optional_str(params, "base_branch")
+        .map_err(invalid)?
+        .unwrap_or(project.default_branch.as_str());
+    if !is_plausible_branch(base_branch) {
+        return Err(invalid("base_branch must be a branch name"));
+    }
+    let task = Task {
+        id: format!("task_{}", Uuid::new_v4().simple()),
+        project_id: project.id.clone(),
+        workspace_id: None,
+        title: title.to_string(),
+        prompt: prompt.to_string(),
+        base_branch: base_branch.to_string(),
+        engine_profile: optional_engine_kind(params, "engine_profile")
+            .map_err(invalid)?
+            .unwrap_or(project.engine_kind),
+        created_at: now_iso.to_string(),
+        updated_at: now_iso.to_string(),
+    };
+    repo::insert_task(conn, &task).map_err(store_failure)?;
+    Ok(json!({ "task": task }))
+}
+
+fn task_list(conn: &Connection, params: &Value) -> Result<Value, Failure> {
+    let project_id = optional_str(params, "project_id").map_err(invalid)?;
+    let tasks = repo::list_tasks(conn, project_id).map_err(store_failure)?;
+    Ok(json!({ "tasks": tasks }))
+}
+
+fn run_get(conn: &Connection, params: &Value) -> Result<Value, Failure> {
+    let run_id = required_str(params, "run_id").map_err(invalid)?;
+    let run = repo::get_run(conn, run_id)
+        .map_err(store_failure)?
+        .ok_or_else(|| (ERR_NOT_FOUND, format!("run not found: {run_id}")))?;
+    Ok(json!({ "run": run }))
+}
+
+fn run_list(conn: &Connection, params: &Value) -> Result<Value, Failure> {
+    let task_id = optional_str(params, "task_id").map_err(invalid)?;
+    let runs = repo::list_runs(conn, task_id).map_err(store_failure)?;
+    Ok(json!({ "runs": runs }))
 }
 
 #[cfg(test)]
@@ -507,5 +675,197 @@ mod tests {
         assert!(resp.error.is_some());
         let err = resp.error.unwrap();
         assert_eq!(err.code, ERR_INVALID_PARAMS);
+    }
+
+    fn fake_repo(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("gantry-{tag}-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join(".git")).expect("create fake repo");
+        dir.canonicalize().expect("canonicalize fake repo")
+    }
+
+    fn rpc(conn: &mut Connection, method: &str, params: serde_json::Value) -> RpcResponse {
+        let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        dispatch_with_subs(conn, &make_req(method, params), &subs).0
+    }
+
+    fn result_of(resp: RpcResponse) -> serde_json::Value {
+        resp.result.expect("expected a result")
+    }
+
+    fn error_code(resp: &RpcResponse) -> Option<i32> {
+        resp.error.as_ref().map(|err| err.code)
+    }
+
+    #[test]
+    fn project_register_stores_canonical_path_and_lists_it() {
+        let mut conn = make_conn();
+        let repo_dir = fake_repo("register");
+        let root = repo_dir.to_string_lossy().into_owned();
+
+        let project = result_of(rpc(
+            &mut conn,
+            "project.register",
+            json!({ "root_path": root }),
+        ))["project"]
+            .clone();
+        assert_eq!(project["root_path"], json!(root));
+        assert_eq!(project["default_branch"], json!("main"));
+        assert_eq!(project["engine_kind"], json!("generic"));
+
+        let listed = result_of(rpc(&mut conn, "project.list", json!({})));
+        assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&repo_dir);
+    }
+
+    #[test]
+    fn project_register_rejects_relative_non_git_and_duplicate_paths() {
+        let mut conn = make_conn();
+        let plain = std::env::temp_dir().join(format!("gantry-plain-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&plain).expect("create plain dir");
+        let repo_dir = fake_repo("duplicate");
+
+        let relative = rpc(
+            &mut conn,
+            "project.register",
+            json!({ "root_path": "relative/path" }),
+        );
+        assert_eq!(error_code(&relative), Some(ERR_INVALID_PARAMS));
+
+        let not_git = rpc(
+            &mut conn,
+            "project.register",
+            json!({ "root_path": plain.to_string_lossy() }),
+        );
+        assert_eq!(error_code(&not_git), Some(ERR_INVALID_PARAMS));
+
+        let params = json!({ "root_path": repo_dir.to_string_lossy() });
+        assert!(rpc(&mut conn, "project.register", params.clone())
+            .result
+            .is_some());
+        let duplicate = rpc(&mut conn, "project.register", params);
+        assert_eq!(error_code(&duplicate), Some(ERR_INVALID_PARAMS));
+
+        let _ = std::fs::remove_dir_all(&plain);
+        let _ = std::fs::remove_dir_all(&repo_dir);
+    }
+
+    #[test]
+    fn task_create_inherits_project_defaults_and_rejects_unknown_project() {
+        let mut conn = make_conn();
+        let repo_dir = fake_repo("task");
+        let project = result_of(rpc(
+            &mut conn,
+            "project.register",
+            json!({
+                "root_path": repo_dir.to_string_lossy(),
+                "default_branch": "trunk",
+                "engine_kind": "godot",
+            }),
+        ))["project"]
+            .clone();
+        let project_id = project["id"].as_str().unwrap().to_string();
+
+        let task = result_of(rpc(
+            &mut conn,
+            "task.create",
+            json!({ "project_id": project_id, "title": "Fix camera", "prompt": "Clamp delta" }),
+        ))["task"]
+            .clone();
+        assert_eq!(task["base_branch"], json!("trunk"));
+        assert_eq!(task["engine_profile"], json!("godot"));
+
+        let unknown = rpc(
+            &mut conn,
+            "task.create",
+            json!({ "project_id": "proj_missing", "title": "x", "prompt": "y" }),
+        );
+        assert_eq!(error_code(&unknown), Some(ERR_NOT_FOUND));
+
+        let listed = result_of(rpc(
+            &mut conn,
+            "task.list",
+            json!({ "project_id": project_id }),
+        ));
+        assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&repo_dir);
+    }
+
+    #[test]
+    fn run_get_and_list_return_persisted_runs() {
+        use workbench_core::RunState;
+        use workbench_store::{AdapterTier, CacheMode, Run, Workspace, WorkspaceStatus};
+
+        let mut conn = make_conn();
+        let repo_dir = fake_repo("runs");
+        let project_id = result_of(rpc(
+            &mut conn,
+            "project.register",
+            json!({ "root_path": repo_dir.to_string_lossy() }),
+        ))["project"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let task_id = result_of(rpc(
+            &mut conn,
+            "task.create",
+            json!({ "project_id": project_id, "title": "t", "prompt": "p" }),
+        ))["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // No RPC creates workspaces or runs yet, so seed the rows directly.
+        let now = "2026-12-31T00:00:00Z";
+        repo::insert_workspace(
+            &conn,
+            &Workspace {
+                id: "ws_1".into(),
+                project_id: project_id.clone(),
+                branch_name: "task/1".into(),
+                worktree_path: "/tmp/gantry-ws-1".into(),
+                base_commit: None,
+                engine_profile: EngineKind::Generic,
+                cache_mode: CacheMode::Isolated,
+                status: WorkspaceStatus::Ready,
+                created_at: now.into(),
+                updated_at: now.into(),
+            },
+        )
+        .expect("insert workspace");
+        repo::insert_run(
+            &conn,
+            &Run {
+                id: "run_1".into(),
+                task_id: task_id.clone(),
+                workspace_id: "ws_1".into(),
+                adapter_id: "fake".into(),
+                adapter_tier: AdapterTier::Fake,
+                routing_rule_id: None,
+                active_profile_id: None,
+                state: RunState::Queued,
+                state_reason: None,
+                exit_code: None,
+                pid: None,
+                started_at: None,
+                finished_at: None,
+                created_at: now.into(),
+                updated_at: now.into(),
+            },
+        )
+        .expect("insert run");
+
+        let run = result_of(rpc(&mut conn, "run.get", json!({ "run_id": "run_1" })))["run"].clone();
+        assert_eq!(run["state"], json!("queued"));
+        assert_eq!(run["adapter_tier"], json!("fake"));
+
+        let runs = result_of(rpc(&mut conn, "run.list", json!({ "task_id": task_id })));
+        assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+
+        let missing = rpc(&mut conn, "run.get", json!({ "run_id": "run_nope" }));
+        assert_eq!(error_code(&missing), Some(ERR_NOT_FOUND));
+
+        let _ = std::fs::remove_dir_all(&repo_dir);
     }
 }

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
+    mpsc::RecvTimeoutError,
     Arc, Mutex,
 };
 use std::thread;
@@ -70,12 +71,12 @@ fn main() -> io::Result<()> {
     // cursor is the last event seq delivered to this subscriber (advanced on replay and live)
     let subscriptions: SubscriptionRegistry = Arc::new(Mutex::new(HashMap::new()));
 
-    // Channel for the event poller to send notifications to the writer thread
-    let (notif_tx, notif_rx) = std::sync::mpsc::channel::<String>();
-
-    // Out-of-band channel: reader thread spawns a worker per request; each worker
-    // holds the connection lock while dispatching and encodes the response.
+    // Single outbound channel. Responses (from request workers) and notifications
+    // (from the event poller and event.subscribe replay) are all written by the one
+    // writer loop at the bottom of `main`, so no message can be lost by juggling two
+    // receivers.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let notif_tx = tx.clone();
 
     // Event poller thread: polls the events table for new events and sends notifications
     // to all active subscribers.
@@ -229,64 +230,32 @@ fn main() -> io::Result<()> {
         });
     }
 
-    // Writer loop: serialize responses AND notifications to stdout one JSON line at a time.
+    // Writer loop: every queued message is written as exactly one NDJSON line.
+    // A blocking receive with a timeout avoids the previous busy-poll. Once shutdown
+    // has been requested the loop drains until the channel is quiet for 50 ms, then
+    // exits, so responses produced during shutdown are still written.
     let stdout = io::stdout();
     let mut out = stdout.lock();
-
-    // We need to merge rx (responses) and notif_rx (notifications) into a single stream
-    // Use a crossbeam select or just poll both channels
     loop {
-        // Try to receive from response channel first
-        let response_result = rx.try_recv();
-        let notification_result = notif_rx.try_recv();
-
-        match (response_result, notification_result) {
-            (Ok(encoded), Ok(notif)) => {
-                // Both available, write response first then notification
-                writeln!(out, "{encoded}")?;
-                out.flush()?;
-                write!(out, "{notif}")?;
-                out.flush()?;
-            }
-            (Ok(encoded), Err(_)) => {
-                writeln!(out, "{encoded}")?;
+        let wait = if shutdown_requested.load(Ordering::SeqCst) {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(500)
+        };
+        match rx.recv_timeout(wait) {
+            Ok(mut line) => {
+                if !line.ends_with('\n') {
+                    line.push('\n');
+                }
+                out.write_all(line.as_bytes())?;
                 out.flush()?;
             }
-            (Err(_), Ok(notif)) => {
-                write!(out, "{notif}")?;
-                out.flush()?;
-            }
-            (
-                Err(std::sync::mpsc::TryRecvError::Empty),
-                Err(std::sync::mpsc::TryRecvError::Empty),
-            ) => {
-                // Both empty, check if we should exit
+            Err(RecvTimeoutError::Timeout) => {
                 if shutdown_requested.load(Ordering::SeqCst) {
-                    // Wait a bit for any final messages
-                    thread::sleep(Duration::from_millis(50));
-                    // Try one more time
-                    if rx.try_recv().is_err() && notif_rx.try_recv().is_err() {
-                        break;
-                    }
-                } else {
-                    thread::sleep(Duration::from_millis(10));
+                    break;
                 }
             }
-            (
-                Err(std::sync::mpsc::TryRecvError::Disconnected),
-                Err(std::sync::mpsc::TryRecvError::Disconnected),
-            ) => {
-                // Both channels disconnected, we're done
-                break;
-            }
-            (Err(std::sync::mpsc::TryRecvError::Disconnected), Err(_)) => {
-                // Response channel disconnected, only notifications remain
-                // Continue loop to drain notifications
-            }
-            (Err(_), Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                // Notification channel disconnected, only responses remain
-                // Continue loop to drain responses
-            }
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 
