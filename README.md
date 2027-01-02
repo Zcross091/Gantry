@@ -8,6 +8,25 @@ A macOS and Windows desktop app that runs multiple AI coding agents in parallel 
 
 ---
 
+## Status: What Works Today
+
+Gantry is early. The design is documented in full, but much of it is not connected yet. This table shows what runs on `main` today.
+
+| Area | Status |
+| --- | --- |
+| Web UI (runs board, inbox, specs, router keys) | **Simulated.** Seed data lives in `src/store/gantryStore.ts` and is saved to browser `localStorage`. The UI does not talk to the daemon or the OS keyring. |
+| `workbench-daemon` RPC | **Partly implemented.** `daemon.ping`, `daemon.status`, `daemon.shutdown`, `event.replay`, `event.subscribe`, `event.unsubscribe`, `run.cancel`, `notification.list` and `notification.ack` work over stdio. Every other method in `docs/architecture.md` returns `method not implemented yet`. |
+| Run lifecycle (create a task, start a run, spawn an agent) | **Not wired.** The daemon cannot create a task or start a run, and no agent process is launched. |
+| Git worktrees (`crates/workspace`) | **Library only.** Creation, removal and setup commands are tested, but the daemon does not call them. |
+| Model routing and failover (`crates/router`) | **Library only.** Failover and retry logic are tested, but nothing calls them. |
+| Event store and migrations (`crates/store`) | **Implemented and tested.** SQLite with WAL, foreign keys, and embedded migrations. |
+| Desktop shell (`apps/desktop`) | **Not built in CI.** The keyring commands exist, but the web UI never calls them. The Tauri crate is excluded from the Cargo workspace. |
+| macOS and Windows installers | **Release workflow only.** Built on `v*` tags. Not exercised on pull requests. |
+
+For open work, see the [issue tracker](https://github.com/Zcross091/Gantry/issues).
+
+---
+
 ## Live Orchestration Flow
 
 <p align="center">
