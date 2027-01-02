@@ -29,6 +29,23 @@ bun run desktop:build
 
 Built installers are placed under `apps/desktop/src-tauri/target/release/bundle/`.
 
+### Development
+
+`tauri dev` loads `http://localhost:3000`, the port `bun run dev` serves on. Start the web dev server first, in one terminal:
+
+```bash
+bun install
+bun run dev
+```
+
+Then, in a second terminal, start the desktop shell:
+
+```bash
+bun run desktop:dev
+```
+
+If the window stays blank, check that the first terminal is running.
+
 ## Secret Storage Boundary
 
 `src-tauri/src/main.rs` exposes `keyring_set_key_ref`, `keyring_has_key_ref`, and `keyring_delete_key_ref` so API keys are written directly to **macOS Keychain** or **Windows Credential Manager** under opaque `key_ref` handles without touching SQLite, config files, or daemon IPC logs.
