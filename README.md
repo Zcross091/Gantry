@@ -82,9 +82,9 @@ See [`docs/architecture.md`](docs/architecture.md) for the complete process mode
 ### Interactive Web App (Frontend + Simulated Daemon)
 
 ```bash
-npm install
-npm run lint
-npm run build
+bun install
+bun run lint
+bun run build
 ```
 
 The browser workspace runs Gantry's parallel runs board, project/worktree conflict checks, live **xterm.js** terminal panes, approvals inbox, `key_ref`-only model router, and all Phase 0 specs using local browser storage.
