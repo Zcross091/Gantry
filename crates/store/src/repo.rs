@@ -1,5 +1,5 @@
-use crate::models::{Event, Notification, Project, Run, Task, Workspace};
-use rusqlite::{params, Connection, Result};
+use crate::models::{AdapterTier, EngineKind, Event, Notification, Project, Run, Task, Workspace};
+use rusqlite::{params, Connection, OptionalExtension, Result};
 use thiserror::Error;
 use workbench_core::{InvalidTransition, RunState};
 
@@ -396,4 +396,126 @@ mod tests {
         assert_eq!(parsed["reason"], reason);
         assert_eq!(parsed["trigger"], "run.cancel");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Read-side queries for project, task and run metadata.
+// ---------------------------------------------------------------------------
+
+const PROJECT_COLUMNS: &str =
+    "id, display_name, root_path, default_branch, engine_kind, setup_command, created_at, updated_at";
+const TASK_COLUMNS: &str =
+    "id, project_id, workspace_id, title, prompt, base_branch, engine_profile, created_at, updated_at";
+const RUN_COLUMNS: &str = "id, task_id, workspace_id, adapter_id, adapter_tier, routing_rule_id, \
+     active_profile_id, state, state_reason, exit_code, pid, started_at, finished_at, created_at, updated_at";
+
+// The schema CHECK constraints limit these columns to the listed values, so the
+// fallback arms are only reached if the database was edited outside the daemon.
+fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project> {
+    Ok(Project {
+        id: row.get(0)?,
+        display_name: row.get(1)?,
+        root_path: row.get(2)?,
+        default_branch: row.get(3)?,
+        engine_kind: EngineKind::parse(&row.get::<_, String>(4)?).unwrap_or(EngineKind::Generic),
+        setup_command: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn row_to_task(row: &rusqlite::Row<'_>) -> Result<Task> {
+    Ok(Task {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        workspace_id: row.get(2)?,
+        title: row.get(3)?,
+        prompt: row.get(4)?,
+        base_branch: row.get(5)?,
+        engine_profile: EngineKind::parse(&row.get::<_, String>(6)?).unwrap_or(EngineKind::Generic),
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+fn parse_adapter_tier(raw: &str) -> AdapterTier {
+    match raw {
+        "acp" => AdapterTier::Acp,
+        "structured_cli" => AdapterTier::StructuredCli,
+        "pty" => AdapterTier::Pty,
+        _ => AdapterTier::Fake,
+    }
+}
+
+fn row_to_run(row: &rusqlite::Row<'_>) -> Result<Run> {
+    Ok(Run {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        workspace_id: row.get(2)?,
+        adapter_id: row.get(3)?,
+        adapter_tier: parse_adapter_tier(&row.get::<_, String>(4)?),
+        routing_rule_id: row.get(5)?,
+        active_profile_id: row.get(6)?,
+        state: parse_state(&row.get::<_, String>(7)?),
+        state_reason: row.get(8)?,
+        exit_code: row.get(9)?,
+        pid: row.get::<_, Option<i64>>(10)?.map(|pid| pid as u32),
+        started_at: row.get(11)?,
+        finished_at: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+    })
+}
+
+pub fn get_project(conn: &Connection, id: &str) -> Result<Option<Project>> {
+    conn.query_row(
+        &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
+        params![id],
+        row_to_project,
+    )
+    .optional()
+}
+
+pub fn find_project_by_root_path(conn: &Connection, root_path: &str) -> Result<Option<Project>> {
+    conn.query_row(
+        &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE root_path = ?1"),
+        params![root_path],
+        row_to_project,
+    )
+    .optional()
+}
+
+pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map([], row_to_project)?;
+    rows.collect()
+}
+
+/// Lists tasks, optionally restricted to one project.
+pub fn list_tasks(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Task>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {TASK_COLUMNS} FROM tasks WHERE ?1 IS NULL OR project_id = ?1 ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map(params![project_id], row_to_task)?;
+    rows.collect()
+}
+
+pub fn get_run(conn: &Connection, id: &str) -> Result<Option<Run>> {
+    conn.query_row(
+        &format!("SELECT {RUN_COLUMNS} FROM runs WHERE id = ?1"),
+        params![id],
+        row_to_run,
+    )
+    .optional()
+}
+
+/// Lists runs, optionally restricted to one task.
+pub fn list_runs(conn: &Connection, task_id: Option<&str>) -> Result<Vec<Run>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RUN_COLUMNS} FROM runs WHERE ?1 IS NULL OR task_id = ?1 ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map(params![task_id], row_to_run)?;
+    rows.collect()
 }

@@ -166,13 +166,8 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
- "workbench-adapters",
  "workbench-core",
- "workbench-engines",
- "workbench-github",
- "workbench-router",
  "workbench-store",
- "workbench-workspace",
 ]
 
 [[package]]
