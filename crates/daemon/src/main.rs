@@ -10,8 +10,8 @@ use std::sync::{
 };
 use std::thread;
 use std::time::Duration;
-use workbench_core::{RpcNotification, RpcRequest, RpcResponse, ERR_PARSE};
-use workbench_store::{models::Event, open_and_migrate, open_in_memory, repo};
+use workbench_core::{RpcRequest, RpcResponse, ERR_PARSE};
+use workbench_store::{open_and_migrate, open_in_memory, repo};
 
 /// Entry point for `workbench-daemon` (Gantry background orchestrator).
 /// Runs startup crash reconciliation immediately after opening SQLite, then serves
@@ -76,8 +76,8 @@ fn main() -> io::Result<()> {
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let notif_tx = tx.clone();
 
-    // Event poller thread: polls the events table for new events and sends notifications
-    // to all active subscribers.
+    // Event poller thread: every 100 ms, delivers events newer than each
+    // subscription's own cursor. See dispatcher::deliver_live_events.
     {
         let conn_poller = conn.clone();
         let subscriptions_poller = subscriptions.clone();
@@ -85,81 +85,16 @@ fn main() -> io::Result<()> {
         let shutdown_poller = shutdown_requested.clone();
 
         thread::spawn(move || {
-            let mut last_known_seq: i64 = 0;
-            // Initialize last_known_seq to current max seq
-            if let Ok(locked_conn) = conn_poller.lock() {
-                if let Ok(seq) =
-                    locked_conn
-                        .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
-                {
-                    last_known_seq = seq;
-                }
-            }
-
             while !shutdown_poller.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(100));
-
-                // Check for new events
-                let new_events: Vec<Event> = {
-                    if let Ok(locked_conn) = conn_poller.lock() {
-                        repo::events_after_seq(&locked_conn, last_known_seq, 100)
-                            .unwrap_or_default()
-                    } else {
-                        continue;
-                    }
-                };
-
-                if new_events.is_empty() {
-                    continue;
-                }
-
-                // Update last_known_seq to the highest seq we've seen
-                if let Some(last_event) = new_events.last() {
-                    last_known_seq = last_event.seq;
-                }
-
-                // Get current subscriptions
-                let current_subscriptions = {
-                    let subs_lock = subscriptions_poller.lock().unwrap();
-                    subs_lock.clone()
-                };
-
-                // Send notifications to each subscriber
-                for event in &new_events {
-                    for (sub_id, (cursor, run_id_filter)) in &current_subscriptions {
-                        // Check if this event should be sent to this subscriber
-                        if event.seq <= *cursor {
-                            continue;
-                        }
-                        if let Some(filter) = run_id_filter {
-                            if event.run_id.as_deref() != Some(filter) {
-                                continue;
-                            }
-                        }
-
-                        // Create notification payload
-                        let notification = RpcNotification::new(
-                            "event",
-                            serde_json::json!({
-                                "subscription_id": sub_id,
-                                "event": {
-                                    "seq": event.seq,
-                                    "run_id": event.run_id,
-                                    "event_method": event.event_method,
-                                    "kind": event.kind,
-                                    "summary": event.summary,
-                                    "payload_json": event.payload_json,
-                                    "created_at": event.created_at,
-                                }
-                            }),
-                        );
-
-                        // Try to send notification
-                        if let Ok(line) = notification.to_ndjson_line() {
-                            let _ = notif_tx_poller.send(line);
-                        }
-                    }
-                }
+                let locked_conn = conn_poller
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                dispatcher::deliver_live_events(
+                    &locked_conn,
+                    &subscriptions_poller,
+                    &notif_tx_poller,
+                );
             }
         });
     }
@@ -191,12 +126,16 @@ fn main() -> io::Result<()> {
                 thread::spawn(move || {
                     let resp = match serde_json::from_str::<RpcRequest>(&raw) {
                         Ok(req) => {
-                            let mut locked_conn = conn_thread.lock().expect("connection poisoned");
+                            // Recover a poisoned lock so one panic cannot make every
+                            // later request panic too.
+                            let mut locked_conn = conn_thread
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                             // Recompute wall-clock time per request so audit events
                             // reflect when the call actually ran, not process start.
                             let now_iso =
                                 chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-                            dispatcher::dispatch(
+                            dispatcher::dispatch_guarded(
                                 &mut locked_conn,
                                 &req,
                                 pid,
