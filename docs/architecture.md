@@ -113,17 +113,20 @@ Every message is a single UTF-8 JSON object followed by `\n`, adhering to **JSON
 
 ### Requests (`UI -> Daemon`)
 
+Implemented today: `daemon.*`, `event.*`, `notification.*`, `run.cancel`, `project.register`, `project.list`, `task.create`, `task.list`, `run.get` and `run.list`. Every other method in this table is planned and returns `-32601` until it lands. Creating workspaces and runs (`run.start`) is the next step.
+
+
 | Method | Purpose | Key Params | Result Highlights |
 | --- | --- | --- | --- |
 | `daemon.ping` | Liveness and protocol compatibility check | `{}` | `{ protocol_version, daemon_version, pid, started_at }` |
 | `daemon.status` | Summary of daemon state and active run counts | `{}` | `{ uptime_ms, active_runs, queued_runs, db_path_redacted }` |
-| `project.register` | Register a git repository and detect engine type | `{ root_path, display_name }` | `{ project_id, default_branch, engine_kind }` |
+| `project.register` | Register a git repository | `{ root_path, display_name?, default_branch?, engine_kind?, setup_command? }` | `{ project }` |
 | `project.list` | List registered projects | `{}` | `{ projects: [...] }` |
-| `task.create` | Create a task definition and allocate branch metadata | `{ project_id, title, prompt, base_branch, engine_profile }` | `{ task_id, workspace_id, branch_name }` |
+| `task.create` | Create a task definition (workspace and branch allocation arrive with `run.start`) | `{ project_id, title, prompt, base_branch?, engine_profile? }` | `{ task }` |
 | `task.list` | List tasks, optionally filtered by project | `{ project_id? }` | `{ tasks: [...] }` |
 | `run.start` | Enqueue and start a run in an isolated worktree | `{ task_id, adapter_id, routing_rule_id? }` | `{ run_id, state: "queued", worktree_path }` |
-| `run.get` | Fetch full run snapshot | `{ run_id }` | `{ run, current_state, last_seq, worktree_path }` |
-| `run.list` | List runs with optional state/project filter | `{ project_id?, states? }` | `{ runs: [...] }` |
+| `run.get` | Fetch a run record | `{ run_id }` | `{ run }` |
+| `run.list` | List runs, optionally for one task | `{ task_id? }` | `{ runs: [...] }` |
 | `run.send_input` | Provide user input when run is `waiting_input` | `{ run_id, text }` | `{ accepted: true, state: "running" }` |
 | `run.respond_approval` | Approve or deny a pending action when `needs_approval` | `{ run_id, approval_id, decision: "allow" \| "deny", note? }` | `{ accepted: true, state: "running" }` |
 | `run.cancel` | Request cancellation of a non-terminal run | `{ run_id, reason? }` | `{ run_id, state: "cancelled" }` |
